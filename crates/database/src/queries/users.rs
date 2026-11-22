@@ -7,18 +7,20 @@ pub struct InsertUserParams<T1: crate::StringSql, T2: crate::StringSql> {
 }
 #[derive(Debug)]
 pub struct ListUsersByIdAscParams<T1: crate::StringSql, T2: crate::StringSql> {
-    pub filter_first_name: T1,
-    pub filter_last_name: T2,
     pub has_after: bool,
     pub after_id: uuid::Uuid,
+    pub scan_budget: i64,
+    pub first_name_pattern: T1,
+    pub last_name_pattern: T2,
     pub page_limit: i64,
 }
 #[derive(Debug)]
 pub struct ListUsersByIdDescParams<T1: crate::StringSql, T2: crate::StringSql> {
-    pub filter_first_name: T1,
-    pub filter_last_name: T2,
     pub has_after: bool,
     pub after_id: uuid::Uuid,
+    pub scan_budget: i64,
+    pub first_name_pattern: T1,
+    pub last_name_pattern: T2,
     pub page_limit: i64,
 }
 #[derive(Debug)]
@@ -27,11 +29,12 @@ pub struct ListUsersByFirstNameAscParams<
     T2: crate::StringSql,
     T3: crate::StringSql,
 > {
-    pub filter_first_name: T1,
-    pub filter_last_name: T2,
     pub has_after: bool,
-    pub after_value: T3,
+    pub after_value: T1,
     pub after_id: uuid::Uuid,
+    pub scan_budget: i64,
+    pub first_name_pattern: T2,
+    pub last_name_pattern: T3,
     pub page_limit: i64,
 }
 #[derive(Debug)]
@@ -40,11 +43,12 @@ pub struct ListUsersByFirstNameDescParams<
     T2: crate::StringSql,
     T3: crate::StringSql,
 > {
-    pub filter_first_name: T1,
-    pub filter_last_name: T2,
     pub has_after: bool,
-    pub after_value: T3,
+    pub after_value: T1,
     pub after_id: uuid::Uuid,
+    pub scan_budget: i64,
+    pub first_name_pattern: T2,
+    pub last_name_pattern: T3,
     pub page_limit: i64,
 }
 #[derive(Debug)]
@@ -53,11 +57,12 @@ pub struct ListUsersByLastNameAscParams<
     T2: crate::StringSql,
     T3: crate::StringSql,
 > {
-    pub filter_first_name: T1,
-    pub filter_last_name: T2,
     pub has_after: bool,
-    pub after_value: T3,
+    pub after_value: T1,
     pub after_id: uuid::Uuid,
+    pub scan_budget: i64,
+    pub first_name_pattern: T2,
+    pub last_name_pattern: T3,
     pub page_limit: i64,
 }
 #[derive(Debug)]
@@ -66,11 +71,12 @@ pub struct ListUsersByLastNameDescParams<
     T2: crate::StringSql,
     T3: crate::StringSql,
 > {
-    pub filter_first_name: T1,
-    pub filter_last_name: T2,
     pub has_after: bool,
-    pub after_value: T3,
+    pub after_value: T1,
     pub after_id: uuid::Uuid,
+    pub scan_budget: i64,
+    pub first_name_pattern: T2,
+    pub last_name_pattern: T3,
     pub page_limit: i64,
 }
 #[derive(Debug)]
@@ -308,12 +314,14 @@ pub struct ProvisionUserByIdentity {
     pub email: String,
     pub first_name: String,
     pub last_name: String,
+    pub inserted: bool,
 }
 pub struct ProvisionUserByIdentityBorrowed<'a> {
     pub id: uuid::Uuid,
     pub email: &'a str,
     pub first_name: &'a str,
     pub last_name: &'a str,
+    pub inserted: bool,
 }
 impl<'a> From<ProvisionUserByIdentityBorrowed<'a>> for ProvisionUserByIdentity {
     fn from(
@@ -322,6 +330,7 @@ impl<'a> From<ProvisionUserByIdentityBorrowed<'a>> for ProvisionUserByIdentity {
             email,
             first_name,
             last_name,
+            inserted,
         }: ProvisionUserByIdentityBorrowed<'a>,
     ) -> Self {
         Self {
@@ -329,6 +338,7 @@ impl<'a> From<ProvisionUserByIdentityBorrowed<'a>> for ProvisionUserByIdentity {
             email: email.into(),
             first_name: first_name.into(),
             last_name: last_name.into(),
+            inserted,
         }
     }
 }
@@ -991,7 +1001,7 @@ impl<'a, C: GenericClient + Send + Sync, T1: crate::StringSql, T2: crate::String
 pub struct ListUsersByIdAscStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn list_users_by_id_asc() -> ListUsersByIdAscStmt {
     ListUsersByIdAscStmt(
-        "SELECT id, first_name, last_name FROM users WHERE strpos(lower(first_name), lower($1::text)) > 0 AND strpos(lower(last_name), lower($2::text)) > 0 AND (NOT $3::boolean OR id > $4::uuid) ORDER BY id ASC LIMIT $5::bigint",
+        "WITH scanned AS NOT MATERIALIZED ( SELECT * FROM ( (SELECT id, first_name, last_name FROM users WHERE $1::boolean AND id > $2::uuid ORDER BY id ASC LIMIT $3::bigint) UNION ALL (SELECT id, first_name, last_name FROM users WHERE NOT $1::boolean ORDER BY id ASC LIMIT $3::bigint) ) s ), fast AS MATERIALIZED ( SELECT * FROM scanned WHERE first_name ILIKE $4::text AND last_name ILIKE $5::text ORDER BY id ASC LIMIT $6::bigint ), decision AS MATERIALIZED ( SELECT (SELECT count(*) FROM fast) < $6::bigint AND (SELECT count(*) FROM scanned) = $3::bigint AS fallback ), matches AS MATERIALIZED ( SELECT id, first_name, last_name FROM users WHERE (first_name || ' ' || last_name) ILIKE $4::text AND (first_name || ' ' || last_name) ILIKE $5::text AND first_name ILIKE $4::text AND last_name ILIKE $5::text ) SELECT id, first_name, last_name FROM ( (SELECT * FROM fast WHERE NOT (SELECT fallback FROM decision)) UNION ALL (SELECT * FROM matches WHERE (SELECT fallback FROM decision) AND (NOT $1::boolean OR id > $2::uuid) ORDER BY id ASC LIMIT $6::bigint) ) page ORDER BY id ASC",
         None,
     )
 }
@@ -1006,19 +1016,21 @@ impl ListUsersByIdAscStmt {
     pub fn bind<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>(
         &'s self,
         client: &'c C,
-        filter_first_name: &'a T1,
-        filter_last_name: &'a T2,
         has_after: &'a bool,
         after_id: &'a uuid::Uuid,
+        scan_budget: &'a i64,
+        first_name_pattern: &'a T1,
+        last_name_pattern: &'a T2,
         page_limit: &'a i64,
-    ) -> ListUsersByIdAscQuery<'c, 'a, 's, C, ListUsersByIdAsc, 5> {
+    ) -> ListUsersByIdAscQuery<'c, 'a, 's, C, ListUsersByIdAsc, 6> {
         ListUsersByIdAscQuery {
             client,
             params: [
-                filter_first_name,
-                filter_last_name,
                 has_after,
                 after_id,
+                scan_budget,
+                first_name_pattern,
+                last_name_pattern,
                 page_limit,
             ],
             query: self.0,
@@ -1042,7 +1054,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>
         'a,
         's,
         ListUsersByIdAscParams<T1, T2>,
-        ListUsersByIdAscQuery<'c, 'a, 's, C, ListUsersByIdAsc, 5>,
+        ListUsersByIdAscQuery<'c, 'a, 's, C, ListUsersByIdAsc, 6>,
         C,
     > for ListUsersByIdAscStmt
 {
@@ -1050,13 +1062,14 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>
         &'s self,
         client: &'c C,
         params: &'a ListUsersByIdAscParams<T1, T2>,
-    ) -> ListUsersByIdAscQuery<'c, 'a, 's, C, ListUsersByIdAsc, 5> {
+    ) -> ListUsersByIdAscQuery<'c, 'a, 's, C, ListUsersByIdAsc, 6> {
         self.bind(
             client,
-            &params.filter_first_name,
-            &params.filter_last_name,
             &params.has_after,
             &params.after_id,
+            &params.scan_budget,
+            &params.first_name_pattern,
+            &params.last_name_pattern,
             &params.page_limit,
         )
     }
@@ -1064,7 +1077,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>
 pub struct ListUsersByIdDescStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn list_users_by_id_desc() -> ListUsersByIdDescStmt {
     ListUsersByIdDescStmt(
-        "SELECT id, first_name, last_name FROM users WHERE strpos(lower(first_name), lower($1::text)) > 0 AND strpos(lower(last_name), lower($2::text)) > 0 AND (NOT $3::boolean OR id < $4::uuid) ORDER BY id DESC LIMIT $5::bigint",
+        "WITH scanned AS NOT MATERIALIZED ( SELECT * FROM ( (SELECT id, first_name, last_name FROM users WHERE $1::boolean AND id < $2::uuid ORDER BY id DESC LIMIT $3::bigint) UNION ALL (SELECT id, first_name, last_name FROM users WHERE NOT $1::boolean ORDER BY id DESC LIMIT $3::bigint) ) s ), fast AS MATERIALIZED ( SELECT * FROM scanned WHERE first_name ILIKE $4::text AND last_name ILIKE $5::text ORDER BY id DESC LIMIT $6::bigint ), decision AS MATERIALIZED ( SELECT (SELECT count(*) FROM fast) < $6::bigint AND (SELECT count(*) FROM scanned) = $3::bigint AS fallback ), matches AS MATERIALIZED ( SELECT id, first_name, last_name FROM users WHERE (first_name || ' ' || last_name) ILIKE $4::text AND (first_name || ' ' || last_name) ILIKE $5::text AND first_name ILIKE $4::text AND last_name ILIKE $5::text ) SELECT id, first_name, last_name FROM ( (SELECT * FROM fast WHERE NOT (SELECT fallback FROM decision)) UNION ALL (SELECT * FROM matches WHERE (SELECT fallback FROM decision) AND (NOT $1::boolean OR id < $2::uuid) ORDER BY id DESC LIMIT $6::bigint) ) page ORDER BY id DESC",
         None,
     )
 }
@@ -1079,19 +1092,21 @@ impl ListUsersByIdDescStmt {
     pub fn bind<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>(
         &'s self,
         client: &'c C,
-        filter_first_name: &'a T1,
-        filter_last_name: &'a T2,
         has_after: &'a bool,
         after_id: &'a uuid::Uuid,
+        scan_budget: &'a i64,
+        first_name_pattern: &'a T1,
+        last_name_pattern: &'a T2,
         page_limit: &'a i64,
-    ) -> ListUsersByIdDescQuery<'c, 'a, 's, C, ListUsersByIdDesc, 5> {
+    ) -> ListUsersByIdDescQuery<'c, 'a, 's, C, ListUsersByIdDesc, 6> {
         ListUsersByIdDescQuery {
             client,
             params: [
-                filter_first_name,
-                filter_last_name,
                 has_after,
                 after_id,
+                scan_budget,
+                first_name_pattern,
+                last_name_pattern,
                 page_limit,
             ],
             query: self.0,
@@ -1115,7 +1130,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>
         'a,
         's,
         ListUsersByIdDescParams<T1, T2>,
-        ListUsersByIdDescQuery<'c, 'a, 's, C, ListUsersByIdDesc, 5>,
+        ListUsersByIdDescQuery<'c, 'a, 's, C, ListUsersByIdDesc, 6>,
         C,
     > for ListUsersByIdDescStmt
 {
@@ -1123,13 +1138,14 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>
         &'s self,
         client: &'c C,
         params: &'a ListUsersByIdDescParams<T1, T2>,
-    ) -> ListUsersByIdDescQuery<'c, 'a, 's, C, ListUsersByIdDesc, 5> {
+    ) -> ListUsersByIdDescQuery<'c, 'a, 's, C, ListUsersByIdDesc, 6> {
         self.bind(
             client,
-            &params.filter_first_name,
-            &params.filter_last_name,
             &params.has_after,
             &params.after_id,
+            &params.scan_budget,
+            &params.first_name_pattern,
+            &params.last_name_pattern,
             &params.page_limit,
         )
     }
@@ -1137,7 +1153,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>
 pub struct ListUsersByFirstNameAscStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn list_users_by_first_name_asc() -> ListUsersByFirstNameAscStmt {
     ListUsersByFirstNameAscStmt(
-        "SELECT id, first_name, last_name FROM users WHERE strpos(lower(first_name), lower($1::text)) > 0 AND strpos(lower(last_name), lower($2::text)) > 0 AND (NOT $3::boolean OR (first_name, id) > ($4::text, $5::uuid)) ORDER BY first_name ASC, id ASC LIMIT $6::bigint",
+        "WITH scanned AS NOT MATERIALIZED ( SELECT * FROM ( (SELECT id, first_name, last_name FROM users WHERE $1::boolean AND (first_name, id) > ($2::text, $3::uuid) ORDER BY first_name ASC, id ASC LIMIT $4::bigint) UNION ALL (SELECT id, first_name, last_name FROM users WHERE NOT $1::boolean ORDER BY first_name ASC, id ASC LIMIT $4::bigint) ) s ), fast AS MATERIALIZED ( SELECT * FROM scanned WHERE first_name ILIKE $5::text AND last_name ILIKE $6::text ORDER BY first_name ASC, id ASC LIMIT $7::bigint ), decision AS MATERIALIZED ( SELECT (SELECT count(*) FROM fast) < $7::bigint AND (SELECT count(*) FROM scanned) = $4::bigint AS fallback ), matches AS MATERIALIZED ( SELECT id, first_name, last_name FROM users WHERE (first_name || ' ' || last_name) ILIKE $5::text AND (first_name || ' ' || last_name) ILIKE $6::text AND first_name ILIKE $5::text AND last_name ILIKE $6::text ) SELECT id, first_name, last_name FROM ( (SELECT * FROM fast WHERE NOT (SELECT fallback FROM decision)) UNION ALL (SELECT * FROM matches WHERE (SELECT fallback FROM decision) AND (NOT $1::boolean OR (first_name, id) > ($2::text, $3::uuid)) ORDER BY first_name ASC, id ASC LIMIT $7::bigint) ) page ORDER BY first_name ASC, id ASC",
         None,
     )
 }
@@ -1160,21 +1176,23 @@ impl ListUsersByFirstNameAscStmt {
     >(
         &'s self,
         client: &'c C,
-        filter_first_name: &'a T1,
-        filter_last_name: &'a T2,
         has_after: &'a bool,
-        after_value: &'a T3,
+        after_value: &'a T1,
         after_id: &'a uuid::Uuid,
+        scan_budget: &'a i64,
+        first_name_pattern: &'a T2,
+        last_name_pattern: &'a T3,
         page_limit: &'a i64,
-    ) -> ListUsersByFirstNameAscQuery<'c, 'a, 's, C, ListUsersByFirstNameAsc, 6> {
+    ) -> ListUsersByFirstNameAscQuery<'c, 'a, 's, C, ListUsersByFirstNameAsc, 7> {
         ListUsersByFirstNameAscQuery {
             client,
             params: [
-                filter_first_name,
-                filter_last_name,
                 has_after,
                 after_value,
                 after_id,
+                scan_budget,
+                first_name_pattern,
+                last_name_pattern,
                 page_limit,
             ],
             query: self.0,
@@ -1198,7 +1216,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql, T
         'a,
         's,
         ListUsersByFirstNameAscParams<T1, T2, T3>,
-        ListUsersByFirstNameAscQuery<'c, 'a, 's, C, ListUsersByFirstNameAsc, 6>,
+        ListUsersByFirstNameAscQuery<'c, 'a, 's, C, ListUsersByFirstNameAsc, 7>,
         C,
     > for ListUsersByFirstNameAscStmt
 {
@@ -1206,14 +1224,15 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql, T
         &'s self,
         client: &'c C,
         params: &'a ListUsersByFirstNameAscParams<T1, T2, T3>,
-    ) -> ListUsersByFirstNameAscQuery<'c, 'a, 's, C, ListUsersByFirstNameAsc, 6> {
+    ) -> ListUsersByFirstNameAscQuery<'c, 'a, 's, C, ListUsersByFirstNameAsc, 7> {
         self.bind(
             client,
-            &params.filter_first_name,
-            &params.filter_last_name,
             &params.has_after,
             &params.after_value,
             &params.after_id,
+            &params.scan_budget,
+            &params.first_name_pattern,
+            &params.last_name_pattern,
             &params.page_limit,
         )
     }
@@ -1221,7 +1240,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql, T
 pub struct ListUsersByFirstNameDescStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn list_users_by_first_name_desc() -> ListUsersByFirstNameDescStmt {
     ListUsersByFirstNameDescStmt(
-        "SELECT id, first_name, last_name FROM users WHERE strpos(lower(first_name), lower($1::text)) > 0 AND strpos(lower(last_name), lower($2::text)) > 0 AND (NOT $3::boolean OR (first_name, id) < ($4::text, $5::uuid)) ORDER BY first_name DESC, id DESC LIMIT $6::bigint",
+        "WITH scanned AS NOT MATERIALIZED ( SELECT * FROM ( (SELECT id, first_name, last_name FROM users WHERE $1::boolean AND (first_name, id) < ($2::text, $3::uuid) ORDER BY first_name DESC, id DESC LIMIT $4::bigint) UNION ALL (SELECT id, first_name, last_name FROM users WHERE NOT $1::boolean ORDER BY first_name DESC, id DESC LIMIT $4::bigint) ) s ), fast AS MATERIALIZED ( SELECT * FROM scanned WHERE first_name ILIKE $5::text AND last_name ILIKE $6::text ORDER BY first_name DESC, id DESC LIMIT $7::bigint ), decision AS MATERIALIZED ( SELECT (SELECT count(*) FROM fast) < $7::bigint AND (SELECT count(*) FROM scanned) = $4::bigint AS fallback ), matches AS MATERIALIZED ( SELECT id, first_name, last_name FROM users WHERE (first_name || ' ' || last_name) ILIKE $5::text AND (first_name || ' ' || last_name) ILIKE $6::text AND first_name ILIKE $5::text AND last_name ILIKE $6::text ) SELECT id, first_name, last_name FROM ( (SELECT * FROM fast WHERE NOT (SELECT fallback FROM decision)) UNION ALL (SELECT * FROM matches WHERE (SELECT fallback FROM decision) AND (NOT $1::boolean OR (first_name, id) < ($2::text, $3::uuid)) ORDER BY first_name DESC, id DESC LIMIT $7::bigint) ) page ORDER BY first_name DESC, id DESC",
         None,
     )
 }
@@ -1244,21 +1263,23 @@ impl ListUsersByFirstNameDescStmt {
     >(
         &'s self,
         client: &'c C,
-        filter_first_name: &'a T1,
-        filter_last_name: &'a T2,
         has_after: &'a bool,
-        after_value: &'a T3,
+        after_value: &'a T1,
         after_id: &'a uuid::Uuid,
+        scan_budget: &'a i64,
+        first_name_pattern: &'a T2,
+        last_name_pattern: &'a T3,
         page_limit: &'a i64,
-    ) -> ListUsersByFirstNameDescQuery<'c, 'a, 's, C, ListUsersByFirstNameDesc, 6> {
+    ) -> ListUsersByFirstNameDescQuery<'c, 'a, 's, C, ListUsersByFirstNameDesc, 7> {
         ListUsersByFirstNameDescQuery {
             client,
             params: [
-                filter_first_name,
-                filter_last_name,
                 has_after,
                 after_value,
                 after_id,
+                scan_budget,
+                first_name_pattern,
+                last_name_pattern,
                 page_limit,
             ],
             query: self.0,
@@ -1282,7 +1303,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql, T
         'a,
         's,
         ListUsersByFirstNameDescParams<T1, T2, T3>,
-        ListUsersByFirstNameDescQuery<'c, 'a, 's, C, ListUsersByFirstNameDesc, 6>,
+        ListUsersByFirstNameDescQuery<'c, 'a, 's, C, ListUsersByFirstNameDesc, 7>,
         C,
     > for ListUsersByFirstNameDescStmt
 {
@@ -1290,14 +1311,15 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql, T
         &'s self,
         client: &'c C,
         params: &'a ListUsersByFirstNameDescParams<T1, T2, T3>,
-    ) -> ListUsersByFirstNameDescQuery<'c, 'a, 's, C, ListUsersByFirstNameDesc, 6> {
+    ) -> ListUsersByFirstNameDescQuery<'c, 'a, 's, C, ListUsersByFirstNameDesc, 7> {
         self.bind(
             client,
-            &params.filter_first_name,
-            &params.filter_last_name,
             &params.has_after,
             &params.after_value,
             &params.after_id,
+            &params.scan_budget,
+            &params.first_name_pattern,
+            &params.last_name_pattern,
             &params.page_limit,
         )
     }
@@ -1305,7 +1327,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql, T
 pub struct ListUsersByLastNameAscStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn list_users_by_last_name_asc() -> ListUsersByLastNameAscStmt {
     ListUsersByLastNameAscStmt(
-        "SELECT id, first_name, last_name FROM users WHERE strpos(lower(first_name), lower($1::text)) > 0 AND strpos(lower(last_name), lower($2::text)) > 0 AND (NOT $3::boolean OR (last_name, id) > ($4::text, $5::uuid)) ORDER BY last_name ASC, id ASC LIMIT $6::bigint",
+        "WITH scanned AS NOT MATERIALIZED ( SELECT * FROM ( (SELECT id, first_name, last_name FROM users WHERE $1::boolean AND (last_name, id) > ($2::text, $3::uuid) ORDER BY last_name ASC, id ASC LIMIT $4::bigint) UNION ALL (SELECT id, first_name, last_name FROM users WHERE NOT $1::boolean ORDER BY last_name ASC, id ASC LIMIT $4::bigint) ) s ), fast AS MATERIALIZED ( SELECT * FROM scanned WHERE first_name ILIKE $5::text AND last_name ILIKE $6::text ORDER BY last_name ASC, id ASC LIMIT $7::bigint ), decision AS MATERIALIZED ( SELECT (SELECT count(*) FROM fast) < $7::bigint AND (SELECT count(*) FROM scanned) = $4::bigint AS fallback ), matches AS MATERIALIZED ( SELECT id, first_name, last_name FROM users WHERE (first_name || ' ' || last_name) ILIKE $5::text AND (first_name || ' ' || last_name) ILIKE $6::text AND first_name ILIKE $5::text AND last_name ILIKE $6::text ) SELECT id, first_name, last_name FROM ( (SELECT * FROM fast WHERE NOT (SELECT fallback FROM decision)) UNION ALL (SELECT * FROM matches WHERE (SELECT fallback FROM decision) AND (NOT $1::boolean OR (last_name, id) > ($2::text, $3::uuid)) ORDER BY last_name ASC, id ASC LIMIT $7::bigint) ) page ORDER BY last_name ASC, id ASC",
         None,
     )
 }
@@ -1328,21 +1350,23 @@ impl ListUsersByLastNameAscStmt {
     >(
         &'s self,
         client: &'c C,
-        filter_first_name: &'a T1,
-        filter_last_name: &'a T2,
         has_after: &'a bool,
-        after_value: &'a T3,
+        after_value: &'a T1,
         after_id: &'a uuid::Uuid,
+        scan_budget: &'a i64,
+        first_name_pattern: &'a T2,
+        last_name_pattern: &'a T3,
         page_limit: &'a i64,
-    ) -> ListUsersByLastNameAscQuery<'c, 'a, 's, C, ListUsersByLastNameAsc, 6> {
+    ) -> ListUsersByLastNameAscQuery<'c, 'a, 's, C, ListUsersByLastNameAsc, 7> {
         ListUsersByLastNameAscQuery {
             client,
             params: [
-                filter_first_name,
-                filter_last_name,
                 has_after,
                 after_value,
                 after_id,
+                scan_budget,
+                first_name_pattern,
+                last_name_pattern,
                 page_limit,
             ],
             query: self.0,
@@ -1366,7 +1390,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql, T
         'a,
         's,
         ListUsersByLastNameAscParams<T1, T2, T3>,
-        ListUsersByLastNameAscQuery<'c, 'a, 's, C, ListUsersByLastNameAsc, 6>,
+        ListUsersByLastNameAscQuery<'c, 'a, 's, C, ListUsersByLastNameAsc, 7>,
         C,
     > for ListUsersByLastNameAscStmt
 {
@@ -1374,14 +1398,15 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql, T
         &'s self,
         client: &'c C,
         params: &'a ListUsersByLastNameAscParams<T1, T2, T3>,
-    ) -> ListUsersByLastNameAscQuery<'c, 'a, 's, C, ListUsersByLastNameAsc, 6> {
+    ) -> ListUsersByLastNameAscQuery<'c, 'a, 's, C, ListUsersByLastNameAsc, 7> {
         self.bind(
             client,
-            &params.filter_first_name,
-            &params.filter_last_name,
             &params.has_after,
             &params.after_value,
             &params.after_id,
+            &params.scan_budget,
+            &params.first_name_pattern,
+            &params.last_name_pattern,
             &params.page_limit,
         )
     }
@@ -1389,7 +1414,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql, T
 pub struct ListUsersByLastNameDescStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn list_users_by_last_name_desc() -> ListUsersByLastNameDescStmt {
     ListUsersByLastNameDescStmt(
-        "SELECT id, first_name, last_name FROM users WHERE strpos(lower(first_name), lower($1::text)) > 0 AND strpos(lower(last_name), lower($2::text)) > 0 AND (NOT $3::boolean OR (last_name, id) < ($4::text, $5::uuid)) ORDER BY last_name DESC, id DESC LIMIT $6::bigint",
+        "WITH scanned AS NOT MATERIALIZED ( SELECT * FROM ( (SELECT id, first_name, last_name FROM users WHERE $1::boolean AND (last_name, id) < ($2::text, $3::uuid) ORDER BY last_name DESC, id DESC LIMIT $4::bigint) UNION ALL (SELECT id, first_name, last_name FROM users WHERE NOT $1::boolean ORDER BY last_name DESC, id DESC LIMIT $4::bigint) ) s ), fast AS MATERIALIZED ( SELECT * FROM scanned WHERE first_name ILIKE $5::text AND last_name ILIKE $6::text ORDER BY last_name DESC, id DESC LIMIT $7::bigint ), decision AS MATERIALIZED ( SELECT (SELECT count(*) FROM fast) < $7::bigint AND (SELECT count(*) FROM scanned) = $4::bigint AS fallback ), matches AS MATERIALIZED ( SELECT id, first_name, last_name FROM users WHERE (first_name || ' ' || last_name) ILIKE $5::text AND (first_name || ' ' || last_name) ILIKE $6::text AND first_name ILIKE $5::text AND last_name ILIKE $6::text ) SELECT id, first_name, last_name FROM ( (SELECT * FROM fast WHERE NOT (SELECT fallback FROM decision)) UNION ALL (SELECT * FROM matches WHERE (SELECT fallback FROM decision) AND (NOT $1::boolean OR (last_name, id) < ($2::text, $3::uuid)) ORDER BY last_name DESC, id DESC LIMIT $7::bigint) ) page ORDER BY last_name DESC, id DESC",
         None,
     )
 }
@@ -1412,21 +1437,23 @@ impl ListUsersByLastNameDescStmt {
     >(
         &'s self,
         client: &'c C,
-        filter_first_name: &'a T1,
-        filter_last_name: &'a T2,
         has_after: &'a bool,
-        after_value: &'a T3,
+        after_value: &'a T1,
         after_id: &'a uuid::Uuid,
+        scan_budget: &'a i64,
+        first_name_pattern: &'a T2,
+        last_name_pattern: &'a T3,
         page_limit: &'a i64,
-    ) -> ListUsersByLastNameDescQuery<'c, 'a, 's, C, ListUsersByLastNameDesc, 6> {
+    ) -> ListUsersByLastNameDescQuery<'c, 'a, 's, C, ListUsersByLastNameDesc, 7> {
         ListUsersByLastNameDescQuery {
             client,
             params: [
-                filter_first_name,
-                filter_last_name,
                 has_after,
                 after_value,
                 after_id,
+                scan_budget,
+                first_name_pattern,
+                last_name_pattern,
                 page_limit,
             ],
             query: self.0,
@@ -1450,7 +1477,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql, T
         'a,
         's,
         ListUsersByLastNameDescParams<T1, T2, T3>,
-        ListUsersByLastNameDescQuery<'c, 'a, 's, C, ListUsersByLastNameDesc, 6>,
+        ListUsersByLastNameDescQuery<'c, 'a, 's, C, ListUsersByLastNameDesc, 7>,
         C,
     > for ListUsersByLastNameDescStmt
 {
@@ -1458,14 +1485,15 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql, T
         &'s self,
         client: &'c C,
         params: &'a ListUsersByLastNameDescParams<T1, T2, T3>,
-    ) -> ListUsersByLastNameDescQuery<'c, 'a, 's, C, ListUsersByLastNameDesc, 6> {
+    ) -> ListUsersByLastNameDescQuery<'c, 'a, 's, C, ListUsersByLastNameDesc, 7> {
         self.bind(
             client,
-            &params.filter_first_name,
-            &params.filter_last_name,
             &params.has_after,
             &params.after_value,
             &params.after_id,
+            &params.scan_budget,
+            &params.first_name_pattern,
+            &params.last_name_pattern,
             &params.page_limit,
         )
     }
@@ -1588,7 +1616,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>
 pub struct ProvisionUserByIdentityStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn provision_user_by_identity() -> ProvisionUserByIdentityStmt {
     ProvisionUserByIdentityStmt(
-        "INSERT INTO users (first_name, last_name, email, auth_issuer, auth_subject) VALUES ($1, '', $2, $3, $4) ON CONFLICT (auth_issuer, auth_subject) DO UPDATE SET auth_subject = EXCLUDED.auth_subject RETURNING id, email, first_name, last_name",
+        "INSERT INTO users (first_name, last_name, email, auth_issuer, auth_subject) VALUES ($1, '', $2, $3, $4) ON CONFLICT (auth_issuer, auth_subject) DO UPDATE SET auth_subject = EXCLUDED.auth_subject RETURNING id, email, first_name, last_name, (xmax = 0) AS inserted",
         None,
     )
 }
@@ -1630,6 +1658,7 @@ impl ProvisionUserByIdentityStmt {
                     email: row.try_get(1)?,
                     first_name: row.try_get(2)?,
                     last_name: row.try_get(3)?,
+                    inserted: row.try_get(4)?,
                 })
             },
             mapper: |it| ProvisionUserByIdentity::from(it),
@@ -1667,5 +1696,28 @@ impl<
             &params.issuer,
             &params.subject,
         )
+    }
+}
+pub struct DeleteAccountStmt(&'static str, Option<tokio_postgres::Statement>);
+pub fn delete_account() -> DeleteAccountStmt {
+    DeleteAccountStmt(
+        "WITH deleted_products AS ( DELETE FROM products WHERE user_id = $1 ) DELETE FROM users WHERE id = $1",
+        None,
+    )
+}
+impl DeleteAccountStmt {
+    pub async fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a C,
+    ) -> Result<Self, tokio_postgres::Error> {
+        self.1 = Some(client.prepare(self.0).await?);
+        Ok(self)
+    }
+    pub async fn bind<'c, 'a, 's, C: GenericClient>(
+        &'s self,
+        client: &'c C,
+        id: &'a uuid::Uuid,
+    ) -> Result<u64, tokio_postgres::Error> {
+        client.execute(self.0, &[id]).await
     }
 }

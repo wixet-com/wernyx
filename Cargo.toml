@@ -3,15 +3,20 @@ name = "prueba_axum"
 version = "0.1.0"
 edition = "2024"
 
+[workspace]
+members = [".", "crates/wx-api", "crates/database"]
+default-members = [".", "crates/wx-api"]
+resolver = "3"
+
 [features]
 default = []
-auth-better-auth-jwt = ["dep:jsonwebtoken", "dep:reqwest"]
-runtime-lambda = ["dep:lambda_http"]
-auth-aws-gateway = ["runtime-lambda"]
+auth-better-auth-jwt = ["wx-api/auth-better-auth-jwt"]
+runtime-lambda = ["wx-api/runtime-lambda"]
+auth-aws-gateway = ["runtime-lambda", "wx-api/auth-aws-gateway"]
+otel = ["wx-api/otel"]
 
 [dependencies]
 axum = "0.8.9"
-axum-valid = { version = "0.25.0", default-features = false, features = ["validator", "json", "query", "422", "into_json"] }
 validator = { version = "0.20.0", features = ["derive", "unic"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -21,18 +26,15 @@ uuid = { version = "1", features = ["serde"] }
 # Base de datos
 database = { path = "crates/database" }
 tokio-postgres = "0.7.18"
-tokio-postgres-rustls = "0.14.0"
-rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
-webpki-roots = "1.0"
-url = "2"
 deadpool-postgres = "0.14.2"
 anyhow = "1.0.104"
-base64 = "0.22"
-hmac = "0.13"
-sha2 = "0.11"
-jsonwebtoken = { version = "10.3", optional = true, default-features = false, features = ["rust_crypto", "use_pem"] }
-reqwest = { version = "0.13", optional = true, default-features = false, features = ["rustls", "json"] }
-lambda_http = { version = "1.3", optional = true, default-features = false, features = ["apigw_http"] }
+wx-api = { path = "crates/wx-api", default-features = false }
 
 [dev-dependencies]
+base64 = "0.22"
+wx-api = { path = "crates/wx-api", default-features = false, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
+# Prueba de arquitectura (tests/architecture.rs): analiza el código fuente.
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full", "visit"] }

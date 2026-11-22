@@ -8,6 +8,21 @@ Los [contratos de arquitectura y persistencia](docs/ai/engineering-decisions.md)
 
 Los recursos persistidos siguen una estructura estándar: `domain/`, `application/`, `infrastructure/`, `features/` y `router.rs`. El documento incluye la plantilla y el procedimiento para añadir funcionalidades siguiendo usuarios y productos, sin redefinir la organización en cada módulo.
 
+### Core reutilizable y composición propia
+
+El core es el crate **`wx-api`** (Wixet API), ubicado en [`crates/wx-api/`](crates/wx-api/README.md) e importado en Rust como `wx_api`. La aplicación lo usa como dependencia local y conserva `src/modules/` y `bootstrap::build_app` para su funcionalidad y composición. El core no conoce usuarios, productos ni sus consultas.
+
+```rust
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    wx_api::run(bootstrap::build_app).await
+}
+```
+
+El core prepara configuración, pool y firmante; `build_app` conecta repositorios, resolver local y routers/OpenAPI. El core instala la infraestructura común y ejecuta HTTP o Lambda. La composición se realiza una vez al arrancar, sin un sistema de plugins por petición. El workspace contiene la aplicación, `wx-api` y el crate `database` generado por Cornucopia; no se ha publicado ninguna biblioteca. Las features de arranque de la aplicación reenvían las del mismo nombre a `wx-api`.
+
+Las guías genéricas se mantienen únicamente en el crate y viajan con él: [configuración](crates/wx-api/docs/configuration.md), [autenticación](crates/wx-api/docs/authentication.md), [paginación](crates/wx-api/docs/pagination.md), [transacciones](crates/wx-api/docs/transactions.md), [métricas](crates/wx-api/docs/metrics.md) y [estructura](crates/wx-api/docs/application-structure.md). Este README y `docs/ai/` describen el backend de ejemplo y cómo aplicar aquí esos contratos. También pueden consultarse desde rustdoc con `cargo doc -p wx-api --all-features --no-deps --open`.
+
 La [política de recursos anidados](docs/ai/nested-resources.md) define cuándo anidar URLs y dónde incluir su código:
 
 - Colecciones bajo su padre cuando este define el ámbito; elementos con UUID global, preferentemente en rutas directas.
@@ -32,7 +47,7 @@ La [evaluación de modelos nuevos](docs/ai/model-evaluation.md) contiene el enca
 - Rust/Cargo recientes, compatibles con la edición 2024 y las dependencias del proyecto.
 - PostgreSQL **18 o superior**: las claves primarias usan `uuidv7()`.
 - OpenSSL para generar la clave de firma de cursores.
-- `psql` si se usan los ejemplos de preparación de la base de datos.
+- [pg-schema-diff](https://github.com/stripe/pg-schema-diff) para aplicar el esquema y [Cornucopia](https://github.com/cornucopia-rs/cornucopia) para regenerar las consultas.
 - Un servicio Better Auth independiente, configurado con el plugin JWT/JWKS. Este repositorio no arranca ni instala ese servicio.
 
 ### Base de datos
@@ -43,37 +58,22 @@ Configurar la conexión de **esta API**:
 export DATABASE_URL='postgres://postgres:tu_password@localhost:5432/tu_base'
 ```
 
-La aplicación acepta URLs `postgres://` y `postgresql://`, no cadenas de conexión con formato `host=... user=...`. La política TLS se selecciona con `sslmode` en la URL:
-
-| Parámetro | Conexión |
-|---|---|
-| Ausente o `sslmode=disable` | Sin TLS |
-| `sslmode=require` | TLS obligatorio, validando certificado y nombre del servidor |
-
-Para Neon u otro servidor remoto que requiera cifrado, incluirlo explícitamente:
+Para Neon u otro servidor remoto que requiera cifrado, incluir `sslmode=require` explícitamente:
 
 ```sh
 export DATABASE_URL='postgres://usuario:clave@servidor.example/base?sslmode=require'
 ```
 
-Si la URL ya contiene otros parámetros, añadir `&sslmode=require` en lugar de otro `?`. No se elige la política según el hostname. `prefer`, valores desconocidos y parámetros `sslmode` duplicados se rechazan; si falla TLS nunca se reintenta en texto plano. La aplicación usa certificados raíz públicos de Mozilla; no desactiva la verificación ni incorpora todavía configuración de CA privadas o certificados de cliente. Las credenciales especiales de una URL deben codificarse correctamente.
+Sin ese parámetro no hay TLS. La política completa y los modos admitidos se definen en la [configuración PostgreSQL del core](crates/wx-api/docs/configuration.md#postgresql-y-tls).
 
-En una base nueva y vacía, crear el esquema:
-
-```sh
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/schema/schema.sql
-```
-
-En una instalación existente, no volver a ejecutar el esquema completo: aplicar **solo las migraciones pendientes**, en orden, desde `sql/migrations/`. No hay un ejecutor automático de migraciones. Por ejemplo, si todavía no se han aplicado:
+El esquema es declarativo y **no hay migraciones**: `sql/schema/schema.sql` describe el estado deseado y pg-schema-diff lleva la base hasta él, tanto si está vacía como si ya tiene una versión anterior:
 
 ```sh
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/migrations/001_users_uuidv7.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/migrations/002_users_pagination_indexes.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/migrations/003_users_auth_identity.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/migrations/004_products.sql
+pg-schema-diff plan --from-dsn "$DATABASE_URL" --to-dir sql/schema    # revisar
+pg-schema-diff apply --from-dsn "$DATABASE_URL" --to-dir sql/schema --allow-hazards INDEX_BUILD
 ```
 
-La primera migración cambia los IDs numéricos existentes: revisar antes sus referencias y realizar una copia de seguridad. Una base creada con `schema.sql` ya tiene el esquema final y **no debe ejecutar esas migraciones después**.
+Autorizar solo los hazards revisados; `DELETES_DATA` nunca sin revisión humana. Los cambios que transforman datos existentes (renombrados, columnas `NOT NULL` en tablas con filas) se hacen en fases. El flujo completo, la política de hazards y sus límites están en [Esquema de base de datos](docs/ai/database-schema.md).
 
 ### Clave HMAC de los cursores
 
@@ -120,6 +120,8 @@ export AUTH_JWKS_URL='http://localhost:3001/api/auth/jwks'
 export PORT=3000
 export AUTH_JWKS_CACHE_SECONDS=300
 export AUTH_HTTP_TIMEOUT_SECONDS=5
+# Frontend en otro origen (sin definir, no hay cabeceras CORS):
+export CORS_ALLOWED_ORIGINS='http://localhost:5173'
 
 cargo run --no-default-features --features auth-better-auth-jwt
 ```
@@ -130,34 +132,55 @@ La API escucha en `http://localhost:3000`. Para usar otro puerto:
 PORT=4000 cargo run --no-default-features --features auth-better-auth-jwt
 ```
 
-No se carga `.env` automáticamente: las variables deben estar exportadas o ser inyectadas por tu herramienta de ejecución. El provider obtiene JWKS al arrancar; Better Auth debe estar accesible. HTTPS es obligatorio para JWKS salvo localhost/direcciones loopback durante desarrollo. No se necesita `BETTER_AUTH_SECRET` ni ninguna clave privada en esta API.
-
-El verificador solo acepta JWT con `alg=EdDSA` y claves públicas JWKS `OKP` de curva `Ed25519`; no se prueban algoritmos alternativos si una firma falla. La descarga, caché y refresco mantienen sus límites. Un JWKS sin claves Ed25519 aplicables impide arrancar.
-
-EdDSA se verifica dentro de la API, también si se compila con `runtime-lambda,auth-better-auth-jwt` y `AUTH_PROVIDER=better-auth-jwt`. El authorizer JWT nativo de AWS HTTP API no admite esos tokens: para usar el provider `aws-gateway`, el emisor debe ser compatible con RSA. Añadir EdDSA al verificador no modifica ese requisito de AWS.
-
-### Variables del modo local
-
-| Variable | Obligatoria | Valor / significado |
-|---|---|---|
-| `DATABASE_URL` | Sí | Conexión PostgreSQL de la API |
-| `CURSOR_HMAC_KEY` | Sí | Clave persistente de 32 bytes en Base64 |
-| `AUTH_PROVIDER` | Sí | **`better-auth-jwt`** |
-| `AUTH_ISSUER` | Sí | Valor exacto del claim `iss` esperado |
-| `AUTH_AUDIENCE` | Sí | Audience que debe contener el claim `aud` |
-| `AUTH_JWKS_URL` | Sí | URL confiable del JWKS de Better Auth |
-| `PORT` | No | Puerto HTTP, `3000` por defecto; rango `1–65535` |
-| `AUTH_JWKS_CACHE_SECONDS` | No | Duración de caché, `300` por defecto; rango `5–3600` |
-| `AUTH_HTTP_TIMEOUT_SECONDS` | No | Timeout de JWKS, `5` por defecto; rango `1–60` segundos |
+No se carga `.env` automáticamente: las variables deben estar exportadas o ser inyectadas por tu herramienta. Las variables, límites y comportamiento de caché están en las guías de [configuración](crates/wx-api/docs/configuration.md) y [autenticación](crates/wx-api/docs/authentication.md) del core. El ejemplo anterior prepara el modo local de esta aplicación, no reemplaza esos contratos.
 
 ### Comprobar la API
 
 ```sh
+curl http://localhost:3000/health/ready
 curl http://localhost:3000/openapi.json
 curl 'http://localhost:3000/users?limit=20&sort=id&direction=desc'
+curl 'http://localhost:3000/users?first_name=ana&sort=last_name&direction=asc'
 ```
 
+Los filtros `first_name` y `last_name` buscan contenido literal sin distinguir mayúsculas, con al menos 3 caracteres (`422` si son más cortos). Usan la [búsqueda híbrida](crates/wx-api/docs/pagination.md#búsqueda-por-texto) con `pg_trgm`, de coste acotado tanto para términos frecuentes como raros.
+
+Los logs son JSON por defecto; en local suele ser más cómodo `LOG_FORMAT=text`. Cada respuesta incluye `x-request-id` para localizar su traza.
+
 `/openapi.json` devuelve la especificación JSON; no se incluye una interfaz Swagger UI.
+
+### Métricas con OpenTelemetry
+
+Compilar con `otel` y apuntar a un collector OTLP/HTTP:
+
+```sh
+export OTEL_SERVICE_NAME='prueba-axum'
+export OTEL_EXPORTER_OTLP_ENDPOINT='http://localhost:4318'
+cargo run --no-default-features --features auth-better-auth-jwt,otel
+```
+
+Se exportan la duración por ruta y, fuera de Lambda, las peticiones en curso y el estado del pool de PostgreSQL. Como métrica de negocio, `users.provisioned` cuenta las cuentas creadas en el primer acceso (`src/modules/users/infrastructure/metrics.rs`): ocurre dentro de cualquier petición autenticada y las métricas HTTP no lo distinguen. Variables, métricas y reglas para añadir las de negocio: [guía de métricas](crates/wx-api/docs/metrics.md).
+
+El exportador se elige con `OTEL_METRICS_EXPORTER`, sin cambiar código: `otlp` (por defecto) para cualquier backend OTLP, o `emf` para CloudWatch, que escribe las métricas en stdout en *Embedded Metric Format* y CloudWatch Logs las extrae. Comparativa y estimación de costes: [exportación de métricas](crates/wx-api/docs/metrics-export.md#elegir-exportador).
+
+En Lambda (`--features auth-aws-gateway,otel`) las métricas se exportan al terminar cada invocación, después de entregar la respuesta. Si el destino es CloudWatch, lo más simple es `OTEL_METRICS_EXPORTER=emf`, sin capa ni red. Para otros backends, una capa de collector en la función (`OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`) y `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` si el backend lo admite: ver [Lambda en la guía de exportación](crates/wx-api/docs/metrics-export.md#en-lambda).
+
+Para probarlo en local con [Cargo Lambda](https://www.cargo-lambda.info/) y un collector OTLP en `localhost:4318` (por ejemplo `docker run -p 4318:4318 otel/opentelemetry-collector` con un exportador `debug`):
+
+```sh
+cargo lambda watch --features auth-aws-gateway,otel -p 9010 \
+  --env-var DATABASE_URL=postgres://... \
+  --env-var CURSOR_HMAC_KEY=... \
+  --env-var AUTH_PROVIDER=aws-gateway \
+  --env-var AUTH_AWS_API_ID=... --env-var AUTH_AWS_ACCOUNT_ID=... --env-var AUTH_ISSUER=... \
+  --env-var OTEL_SERVICE_NAME=prueba-axum \
+  --env-var OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+curl 'http://127.0.0.1:9010/lambda-url/prueba_axum/users?limit=1'
+```
+
+Cada petición produce un envío al collector justo después de responder. `--env-file` de Cargo Lambda 1.3 no acepta todos los valores; usar `--env-var`.
+
+Para EMF, sustituir la última `--env-var` por `--env-var OTEL_METRICS_EXPORTER=emf`, sin collector: tras cada respuesta aparecen en la salida de `cargo lambda watch` las líneas JSON con `"_aws"` que CloudWatch convertiría en métricas.
 
 Para `/me`, obtener primero un JWT del **plugin JWT de Better Auth** mediante su cliente (`authClient.token()`) o su endpoint `/api/auth/token`, usando una sesión válida en Better Auth. No confundirlo con la cookie de sesión o su caché JWT.
 
@@ -193,28 +216,13 @@ Ejecutar ese binario con `cargo run` no inicia un servidor local: necesita el en
 
 ### Variables de entorno de la función
 
-Configurar estas variables **en Lambda**, no solo en la terminal de compilación:
-
-| Variable | Obligatoria | Valor / significado |
-|---|---|---|
-| `DATABASE_URL` | Sí | PostgreSQL accesible desde la función |
-| `CURSOR_HMAC_KEY` | Sí | Clave persistente compartida por las instancias |
-| `AUTH_PROVIDER` | Sí | **`aws-gateway`** |
-| `AUTH_ISSUER` | Sí | Issuer exacto de Better Auth, igual al del authorizer |
-| `AUTH_AWS_API_ID` | Sí | ID de tu HTTP API, por ejemplo `abc123` |
-| `AUTH_AWS_ACCOUNT_ID` | Sí | Cuenta AWS propietaria del API, 12 dígitos |
-
-No se usan `PORT`, `AUTH_JWKS_URL` ni los parámetros de caché local. La audience se configura en el authorizer de API Gateway, no mediante `AUTH_AUDIENCE` en este provider.
+Configurar las variables del [modo AWS descrito por wx-api](crates/wx-api/docs/configuration.md#contexto-de-aws-gateway) **en Lambda**, no solo en la terminal de compilación. Seleccionar `AUTH_PROVIDER=aws-gateway` y usar la base, issuer, API ID, cuenta y clave HMAC de esta aplicación. Si la API Gateway ya configura CORS, no definir `CORS_ALLOWED_ORIGINS`.
 
 ### Configuración necesaria en AWS
 
-1. Crear una **HTTP API** con integración Lambda proxy y payload **2.0**.
-2. Crear un authorizer JWT con el issuer y audience del emisor. Este debe publicar las claves y discovery requeridos por AWS y emitir tokens RSA compatibles, por ejemplo RS256. Este modo requiere configurar el emisor para RSA: no acepta el JWT EdDSA predeterminado de Better Auth/Neon. Para mantener EdDSA, ejecutar el verificador directo dentro de Lambda como se explica en el modo Better Auth.
-3. Asociar el authorizer a `GET /me`, `GET /products`, `POST /products`, `DELETE /products/{id}`, `GET /users/{id}/products` y a cualquier otra ruta que se proteja posteriormente en la aplicación. Las rutas públicas pueden usar autenticación `NONE`.
-4. Permitir la invocación Lambda desde ese API, restringiendo `SourceArn` y `SourceAccount`. No habilitar una Function URL pública ni conceder invocación directa a actores no confiables.
-5. Configurar la conectividad y secretos de PostgreSQL. Incluir `sslmode=require` en `DATABASE_URL` si se necesita TLS; sin ese parámetro la conexión no se cifra. La verificación exige un certificado confiable para el nombre de servidor de la URL.
+Cumplir las [obligaciones de despliegue del provider AWS](crates/wx-api/docs/authentication.md#aws-http-api-v2-y-lambda): payload v2, authorizer compatible, restricciones IAM y conectividad. En este backend, asignar el authorizer a `GET /me`, `DELETE /me`, `GET /products`, `POST /products`, `DELETE /products/{id}` y `GET /users/{id}/products`. Las rutas públicas no lo exigen.
 
-El provider lee `requestContext.authorizer.jwt.claims`, comprueba API/cuenta/issuer y obtiene `sub`. No confía en cabeceras como `x-user-id`. Los permisos de invocación son imprescindibles: un evento JSON fabricado no acredita por sí mismo que proceda de API Gateway.
+El JWT EdDSA predeterminado de Better Auth/Neon no es compatible con el authorizer JWT nativo; para mantenerlo, usar el verificador directo dentro de Lambda como indica el core. No se ha validado un despliegue AWS real de esta aplicación.
 
 ## Usuario local y rutas protegidas
 
@@ -222,15 +230,17 @@ El provider lee `requestContext.authorizer.jwt.claims`, comprueba API/cuenta/iss
 
 Si el vínculo no existe y la identidad verificada aporta `name` y `email` válidos, se crea automáticamente una fila: `first_name = name`, `last_name = ''` y un UUIDv7 generado por PostgreSQL. Los datos se normalizan y validan antes del alta; las peticiones concurrentes obtienen la misma cuenta. Esto funciona tanto con JWT local como con el contexto autenticado de API Gateway.
 
-No se vincula por coincidencia de email ni se sobrescribe el perfil de una cuenta existente. Sin ambos claims no se crea una cuenta nueva (`403`), pero una cuenta ya vinculada sigue funcionando sin ellos. La migración `003_users_auth_identity.sql` deja las filas anteriores sin vincular: no se reasignan automáticamente al nuevo usuario por nombre o correo.
+No se vincula por coincidencia de email ni se sobrescribe el perfil de una cuenta existente. Sin ambos claims no se crea una cuenta nueva (`403`), pero una cuenta ya vinculada sigue funcionando sin ellos. Las filas sin `auth_issuer`/`auth_subject` (por ejemplo, las creadas por el CRUD público) quedan sin vincular: no se reasignan automáticamente a una identidad por nombre o correo.
 
 El alta no copia roles ni concede permisos de negocio. El correo del token no se considera verificado solo por estar firmado. Eliminar la fila local **no revoca** la identidad externa: puede volver a aprovisionarse mientras siga autenticada; los bloqueos definitivos son responsabilidad de la aplicación.
 
 **Estado actual de las rutas:**
 
 - `GET /me`: protegido; exige identidad válida y resuelve o crea el usuario local con su perfil.
+- `DELETE /me`: protegido; baja atómica de la cuenta autenticada y de todos sus productos (`204`).
 - `GET /products`, `POST /products`, `DELETE /products/{id}`, `GET /users/{id}/products`: protegidos y limitados a los productos del usuario autenticado.
-- CRUD `/users` y `GET /openapi.json`: públicos. No desplegar los CRUD de demostración sin decidir antes su política de acceso.
+- `GET /health` y `GET /health/ready`: públicos, sondas del orquestador.
+- CRUD `/users` y `GET /openapi.json`: públicos. No desplegar los CRUD de demostración sin decidir antes su política de acceso. `DELETE /users/{id}` devuelve `409 user_has_products` si el usuario tiene productos: no los borra en cascada.
 - La base no impone ACL ni roles; cada aplicación implementa sus permisos de negocio.
 
 ## Ejemplo: productos del usuario autenticado
@@ -259,9 +269,15 @@ curl -X DELETE 'http://localhost:3000/products/<id-del-producto>' \
 
 El listado devuelve `items`, `next_cursor` y `has_more`; se continúa con `after` conservando filtros y orden. El cursor está vinculado también al usuario local: no puede reutilizarse al cambiar de cuenta. El filtro `name` busca contenido literal sin distinguir mayúsculas; `%` y `_` no son comodines.
 
-Un borrado propio devuelve `204`; un producto inexistente o ajeno devuelve el mismo `404`, sin revelar su existencia. Todas las consultas aplican el propietario en SQL, no filtrando resultados después. La relación con `users` usa `ON DELETE RESTRICT`: no se borran productos en cascada desde el CRUD público de usuarios y no hay todavía un flujo de baja de cuenta con productos.
+Un borrado propio devuelve `204`; un producto inexistente o ajeno devuelve el mismo `404`, sin revelar su existencia. Todas las consultas aplican el propietario en SQL, no filtrando resultados después. La relación con `users` usa `ON DELETE RESTRICT`: no se borran productos en cascada desde el CRUD público de usuarios, que responde `409 user_has_products`. La baja de la propia cuenta con sus productos es `DELETE /me`, que los borra junto al usuario en una sola sentencia atómica:
 
-Para una instalación existente se necesita `004_products.sql`. La base creada con `schema.sql` ya incluye productos. Las políticas públicas anteriores de `/users` no se han ampliado ni convertido en una ACL global.
+```sh
+curl -X DELETE -H "Authorization: Bearer $ACCESS_TOKEN" http://localhost:3000/me
+```
+
+Borrar la cuenta local no revoca la identidad externa: un acceso posterior con perfil suficiente crea una cuenta nueva y vacía.
+
+Las políticas públicas anteriores de `/users` no se han ampliado ni convertido en una ACL global.
 
 ### Ruta anidada: productos de un usuario
 
@@ -296,6 +312,8 @@ La ruta anidada **no concede acceso a productos de otros usuarios**: un UUID de 
 | `503` durante autenticación local | No se pudieron actualizar las claves necesarias; revisar JWKS y conectividad |
 | `401` en Lambda | Contexto del authorizer, payload v2, API ID, cuenta e issuer |
 | Puerto ocupado | Cambiar `PORT` o detener el otro proceso |
+| `503` con `request_timeout` | El handler superó `REQUEST_TIMEOUT_SECONDS`; buscar su `x-request-id` en los logs |
+| `/health/ready` devuelve `503` | PostgreSQL no responde en 2 s; el evento `WARN` indica la causa |
 
 ## Pruebas y documentación técnica
 
@@ -303,6 +321,10 @@ La ruta anidada **no concede acceso a productos de otros usuarios**: un UUID de 
 cargo test
 cargo test --all-features
 cargo clippy --all-targets --all-features -- -D warnings
+# Comprobar el core de forma independiente, sin compilar los módulos de prueba:
+cargo check -p wx-api --no-default-features
+cargo test -p wx-api --all-features
+cargo doc -p wx-api --all-features --no-deps --open
 ```
 
 Prueba adicional contra PostgreSQL, usando un esquema temporal:
@@ -310,8 +332,18 @@ Prueba adicional contra PostgreSQL, usando un esquema temporal:
 ```sh
 TEST_DATABASE_URL="$DATABASE_URL" cargo test postgres_cursor -- --ignored
 TEST_DATABASE_URL="$DATABASE_URL" cargo test postgres_products -- --ignored
+TEST_DATABASE_URL="$DATABASE_URL" cargo test postgres_list_query_plans -- --ignored
+TEST_DATABASE_URL="$DATABASE_URL" cargo test -p wx-api --all-features postgres_transaction -- --ignored
+# Requiere pg-schema-diff y cornucopia (o PG_SCHEMA_DIFF / CORNUCOPIA con su ruta):
+TEST_DATABASE_URL="$DATABASE_URL" cargo test --test schema_tooling -- --ignored
 ```
+
+`tests/architecture.rs` se ejecuta con `cargo test` y comprueba las reglas mecánicas de `AGENTS.md`: estructura de módulos, dependencias entre capas, códigos de conflicto, métricas, esquema y SQL de listados. Cada fallo indica la regla y su guía.
+`schema_tooling` crea y borra su propia base: comprueba que `schema.sql` converge con pg-schema-diff en una base vacía (el plan siguiente sale vacío, sin hazards) y que `crates/database` coincide con lo que genera Cornucopia. Usar solo un servidor desechable.
+`postgres_products` incluye la baja atómica de `DELETE /me`: provoca un fallo en el borrado del usuario y comprueba que no se pierde ningún producto.
+`postgres_list_query_plans` comprueba el plan genérico de todas las consultas `list_*`: el cursor debe llegar al índice y no debe haber ordenaciones ni recorridos completos.
 
 - [Autenticación, configuración y seguridad](docs/ai/authentication.md)
 - [Paginación, cursores y clave HMAC](docs/ai/pagination.md)
+- [Esquema de base de datos y pg-schema-diff](docs/ai/database-schema.md)
 - [Criterios del proyecto](AGENTS.md)

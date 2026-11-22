@@ -640,7 +640,7 @@ impl<'a, C: GenericClient + Send + Sync>
 pub struct ListProductsByIdAscStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn list_products_by_id_asc() -> ListProductsByIdAscStmt {
     ListProductsByIdAscStmt(
-        "SELECT id, user_id, name, description FROM products WHERE user_id = $1 AND strpos(lower(name), lower($2::text)) > 0 AND (NOT $3::boolean OR id > $4::uuid) ORDER BY id ASC LIMIT $5::bigint",
+        "WITH filtered AS NOT MATERIALIZED ( SELECT id, user_id, name, description FROM products WHERE user_id = $1 AND strpos(lower(name), lower($2::text)) > 0 ) SELECT id, user_id, name, description FROM ( (SELECT * FROM filtered WHERE $3::boolean AND id > $4::uuid ORDER BY id ASC LIMIT $5::bigint) UNION ALL (SELECT * FROM filtered WHERE NOT $3::boolean ORDER BY id ASC LIMIT $5::bigint) ) page ORDER BY id ASC",
         None,
     )
 }
@@ -708,7 +708,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>
 pub struct ListProductsByIdDescStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn list_products_by_id_desc() -> ListProductsByIdDescStmt {
     ListProductsByIdDescStmt(
-        "SELECT id, user_id, name, description FROM products WHERE user_id = $1 AND strpos(lower(name), lower($2::text)) > 0 AND (NOT $3::boolean OR id < $4::uuid) ORDER BY id DESC LIMIT $5::bigint",
+        "WITH filtered AS NOT MATERIALIZED ( SELECT id, user_id, name, description FROM products WHERE user_id = $1 AND strpos(lower(name), lower($2::text)) > 0 ) SELECT id, user_id, name, description FROM ( (SELECT * FROM filtered WHERE $3::boolean AND id < $4::uuid ORDER BY id DESC LIMIT $5::bigint) UNION ALL (SELECT * FROM filtered WHERE NOT $3::boolean ORDER BY id DESC LIMIT $5::bigint) ) page ORDER BY id DESC",
         None,
     )
 }
@@ -776,7 +776,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>
 pub struct ListProductsByNameAscStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn list_products_by_name_asc() -> ListProductsByNameAscStmt {
     ListProductsByNameAscStmt(
-        "SELECT id, user_id, name, description FROM products WHERE user_id = $1 AND strpos(lower(name), lower($2::text)) > 0 AND (NOT $3::boolean OR (name, id) > ($4::text, $5::uuid)) ORDER BY name ASC, id ASC LIMIT $6::bigint",
+        "WITH filtered AS NOT MATERIALIZED ( SELECT id, user_id, name, description FROM products WHERE user_id = $1 AND strpos(lower(name), lower($2::text)) > 0 ) SELECT id, user_id, name, description FROM ( (SELECT * FROM filtered WHERE $3::boolean AND (name, id) > ($4::text, $5::uuid) ORDER BY name ASC, id ASC LIMIT $6::bigint) UNION ALL (SELECT * FROM filtered WHERE NOT $3::boolean ORDER BY name ASC, id ASC LIMIT $6::bigint) ) page ORDER BY name ASC, id ASC",
         None,
     )
 }
@@ -846,7 +846,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>
 pub struct ListProductsByNameDescStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn list_products_by_name_desc() -> ListProductsByNameDescStmt {
     ListProductsByNameDescStmt(
-        "SELECT id, user_id, name, description FROM products WHERE user_id = $1 AND strpos(lower(name), lower($2::text)) > 0 AND (NOT $3::boolean OR (name, id) < ($4::text, $5::uuid)) ORDER BY name DESC, id DESC LIMIT $6::bigint",
+        "WITH filtered AS NOT MATERIALIZED ( SELECT id, user_id, name, description FROM products WHERE user_id = $1 AND strpos(lower(name), lower($2::text)) > 0 ) SELECT id, user_id, name, description FROM ( (SELECT * FROM filtered WHERE $3::boolean AND (name, id) < ($4::text, $5::uuid) ORDER BY name DESC, id DESC LIMIT $6::bigint) UNION ALL (SELECT * FROM filtered WHERE NOT $3::boolean ORDER BY name DESC, id DESC LIMIT $6::bigint) ) page ORDER BY name DESC, id DESC",
         None,
     )
 }

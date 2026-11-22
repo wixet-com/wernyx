@@ -1,102 +1,62 @@
-# Contratos de arquitectura y persistencia
+# Arquitectura de esta aplicación
 
-## Alcance y responsabilidades
+## Guías compartidas
 
-La aplicación es una API web organizada por módulos y funcionalidades verticales, con arquitectura hexagonal simplificada.
+Las convenciones reutilizables y la interfaz pública del core tienen su documentación canónica dentro de `wx-api`:
 
-- `src/bootstrap/`: configuración, inyección de dependencias y composición de routers.
-- `src/modules/<recurso>/features/`: DTO y handlers HTTP específicos de cada operación.
-- `src/modules/<recurso>/application/use_cases.rs`: entradas de aplicación y métodos de caso de uso del módulo, independientes de HTTP. `application/mod.rs` declara el módulo y reexporta sus tipos, sin añadir delegaciones.
-- `src/modules/<recurso>/domain/model.rs`: modelos del módulo. `domain/mod.rs` declara los módulos de modelos y contratos.
-- `src/modules/<recurso>/domain/repository.rs`: contrato de acceso a datos y tipos de consulta; no contiene implementaciones PostgreSQL ni importa Cornucopia o el pool. Su especificación tipada de paginación está en `domain/repository/pagination.rs`.
-- `src/modules/<recurso>/infrastructure/postgres_repository.rs`: adaptador PostgreSQL que implementa el contrato con Cornucopia y el pool. `infrastructure/mod.rs` reexporta la implementación para composición.
-- `src/shared/`: infraestructura reutilizable, sin reglas específicas de entidades.
+- [Estructura y composición de aplicaciones](../../crates/wx-api/docs/application-structure.md).
+- [Configuración y arranque](../../crates/wx-api/docs/configuration.md).
+- [Autenticación](../../crates/wx-api/docs/authentication.md).
+- [Paginación](../../crates/wx-api/docs/pagination.md).
+
+Las guías se empaquetan con la biblioteca y aparecen en `wx_api::guides` al generar rustdoc. No mantener copias completas aquí. Este documento concreta cómo se aplican al backend del workspace.
+
+## Paquetes y composición
+
+- `crates/wx-api/`: core reutilizable, sin dependencia de los módulos ni del SQL de esta aplicación. Las features del binario reenvían las de la biblioteca.
+- `crates/database/`: crate generado por Cornucopia; no editar manualmente.
+- `src/bootstrap/mod.rs`: `build_app(Resources)` crea los repositorios concretos de usuarios/productos, aporta el resolver de usuarios locales y combina routers/OpenAPI.
+- `src/main.rs`: llama a `wx_api::run(bootstrap::build_app)`.
+- `sql/schema/schema.sql`: estado deseado del esquema, aplicado con pg-schema-diff; no hay migraciones. `sql/queries/`: consultas de Cornucopia. Ver [Esquema de base de datos](database-schema.md).
+
+La extracción es real: el core se compila y prueba con `cargo check -p wx-api --no-default-features` y `cargo test -p wx-api --all-features`, sin necesitar compilar los módulos del binario. No hay biblioteca publicada en un registro.
 
 ## Estructura estándar de un módulo
 
-Los módulos nuevos con recursos persistidos siguen esta estructura, como `users` y `products`. No elegir una distribución diferente para cada entidad ni añadir capas de ejecución por reorganizar archivos.
+Seguir la [plantilla y responsabilidades de wx-api](../../crates/wx-api/docs/application-structure.md#estructura-estándar-de-un-módulo). Usuarios y productos son las referencias locales:
 
-```text
-src/modules/<recurso>/
-  mod.rs
-  domain/
-    mod.rs
-    model.rs
-    repository.rs
-    repository/
-      pagination.rs             # Solo si hay listados paginados
-  application/
-    mod.rs
-    use_cases.rs
-  infrastructure/
-    mod.rs
-    postgres_repository.rs
-  features/
-    mod.rs
-    <operacion>.rs              # DTO y handler HTTP
-  router.rs
+- `domain/model.rs`: modelos, compartidos con la salida cuando corresponde.
+- `domain/repository.rs` y `domain/repository/pagination.rs`: contratos y especificaciones, sin pool ni tipos Cornucopia.
+- `application/use_cases.rs`: métodos de caso de uso; no delegan a `execute` junto al handler.
+- `infrastructure/postgres_repository.rs`: adaptación a PostgreSQL y mapeo de resultados.
+- `features/<operacion>.rs`: DTO y handler HTTP; `router.rs` registra las operaciones.
+
+No modificar el runtime genérico para registrar otra entidad. Si un archivo de aplicación crece, distribuir su implementación dentro de la misma capa, sin añadir otro salto al flujo.
+
+## Contratos de este backend
+
+- PostgreSQL 18 o superior; entidades nuevas con UUIDv7 generado por la base y FKs UUID. No convertir identificadores existentes sin un procedimiento por fases acordado. Usar `Uuid` directamente, sin newtypes por entidad salvo necesidad concreta.
+- SQL parametrizado con Cornucopia; selección cerrada de órdenes/filtros. Las consultas preparan proyecciones por operación; no introducir un ORM ni un CRUD universal sin un cambio de requisitos acordado.
+- La entrada se normaliza y valida en HTTP; las conversiones al caso de uso solo mueven datos. Los casos de uso aplican autorización, y SQL mantiene el aislamiento y la integridad de forma atómica.
+- Crear, listar y borrar productos exige usuario hidratado; el propietario nunca proviene del cliente. La relación usa `ON DELETE RESTRICT`; su violación desde `DELETE /users/{id}` se traduce a `409 user_has_products` mediante `wx_api::database::violated_constraint` sobre la restricción nombrada `products_user_id_fkey` (referencia de conflictos de `wx_api::guides::errors`).
+- Atomicidad según la [guía de transacciones de wx-api](../../crates/wx-api/docs/transactions.md). La baja de cuenta (`DELETE /me`) pertenece a `users`: su consulta `delete_account` borra productos y usuario en una sola sentencia con CTE, sin transacción explícita. Ninguna operación de esta aplicación necesita todavía `database::transaction`.
+- Los CRUD públicos de usuarios son ejemplos, no una política de gestión de cuentas lista para producción. El resolver puede aprovisionar perfiles verificados sin vincular por email; consultar la nota local de autenticación.
+
+## Comprobaciones
+
+```sh
+cargo fmt --all -- --check
+cargo test --all-features
+cargo clippy --all-targets --all-features -- -D warnings
+TEST_DATABASE_URL='postgres://...' cargo test postgres_cursor -- --ignored
+TEST_DATABASE_URL='postgres://...' cargo test postgres_products -- --ignored
+TEST_DATABASE_URL='postgres://...' cargo test postgres_list_query_plans -- --ignored
+TEST_DATABASE_URL='postgres://...' cargo test -p wx-api --all-features postgres_transaction -- --ignored
+TEST_DATABASE_URL='postgres://...' cargo test --test schema_tooling -- --ignored
 ```
 
-Los tests pueden ir en módulos de pruebas o archivos dedicados, sin mezclar sus dobles con código de producción. No crear operaciones, DTO o especificaciones de paginación que el recurso no necesite. El crecimiento puede requerir dividir archivos dentro de una capa, no otra estructura por entidad ni delegaciones adicionales.
+`cargo test` incluye `tests/architecture.rs`, que convierte en pruebas las reglas mecánicas de `AGENTS.md`. Si una regla cambia por acuerdo, cambiar a la vez el documento y la prueba.
 
-### Procedimiento para añadir una funcionalidad
+Los módulos siguen fuera del commit inicial por decisión del proyecto; no descartarlos ni añadirlos a commits sin indicación. Las pruebas de base requieren un entorno aislado, no la base real de producción.
 
-1. Consultar el módulo existente más parecido y aplicar esta distribución. Para ownership y nesting, usar `products` como referencia y consultar las políticas relacionadas.
-2. Definir modelos, contrato del repositorio y tipos de consulta en `domain/`, sin detalles de PostgreSQL.
-3. Implementar los métodos de `UseCases` en `application/`, incluida la autorización. Recibir entrada validada e identidad confiable sin extractores HTTP.
-4. Implementar el contrato en `infrastructure/` con consultas parametrizadas. Si cambian el esquema o las consultas, añadir las migraciones y regenerar Cornucopia.
-5. Añadir DTO y handler por operación en `features/`: validar entrada, obtener identidad cuando corresponda, invocar el caso de uso y traducir el resultado a HTTP.
-6. Registrar rutas y OpenAPI en `router.rs`, declarar el módulo y conectar la implementación desde bootstrap. Reutilizar infraestructura compartida y mantener la configuración del gateway alineada.
-7. Probar casos de uso directamente, frontera HTTP y SQL contra PostgreSQL aislado; ejecutar formato, tests y Clippy aplicables. Comprobar que las dependencias de `domain/` y `application/` no apuntan a los adaptadores concretos.
-
-La ubicación de las piezas es una convención ya decidida. Los filtros, reglas de negocio, autorización, transacciones y consultas de cada funcionalidad sí requieren análisis específico. Si una necesidad no encaja en el patrón, señalar la incompatibilidad y acordar la excepción antes de introducir otra organización.
-
-## Handlers y casos de uso
-
-- Toda operación pasa por handler → caso de uso → contrato del repositorio, incluso si inicialmente el caso de uso solo delega. El handler no invoca ni coordina repositorios; bootstrap puede conectarlos al componer las dependencias.
-- El handler adapta HTTP: extractores, entrada normalizada y validada, carga del usuario cuando corresponda, invocación del caso de uso y traducción del resultado a respuesta HTTP.
-- El repositorio consulta y modifica datos, aplicando las restricciones SQL correspondientes; no contiene coordinación de negocio compleja.
-- `application::UseCases<R>` mantiene privadas las dependencias del módulo. Sus métodos implementan directamente las operaciones y llaman al contrato del repositorio: no son una fachada que vuelva a funciones `execute` en los archivos de los handlers. El router construye este estado con el repositorio y el firmante de cursores. Bootstrap selecciona y crea las implementaciones concretas de `infrastructure`.
-- Mantener métodos pequeños, sin factories ni jerarquías adicionales. El caso de uso puede compartir los modelos del módulo; no obliga a duplicar modelos de salida. Si crece `application/use_cases.rs`, distribuir las implementaciones por operación dentro de `application/`, manteniendo el mismo recorrido y sin añadir otra capa de delegación.
-- El caso de uso recibe datos ya normalizados y validados según un contrato de entrada explícito: campos requeridos presentes, formatos y longitudes correctos. No repite esas validaciones.
-- Recibe identidad confiable mediante datos o tipos independientes de HTTP, no mediante `CurrentUser` ni otros extractores. Cualquier adaptador futuro, incluido un CLI, debe cumplir el mismo contrato de entrada e identidad.
-- El caso de uso aplica autorización, reglas de negocio y coordinación. La validez de un UUID o email no implica permiso para realizar la operación.
-- No recibe ni devuelve tipos de Axum, DTO ligados a extractores, `ApiError`, respuestas HTTP o códigos de estado. Devuelve modelos, resultados y errores independientes del transporte; el handler los traduce sin exponer detalles internos.
-- Los errores compartidos `ApplicationError` y `PaginationError` implementan `Display` y `std::error::Error`; los errores internos conservan su causa. La conversión a `ApiError` pertenece a `shared::http`, no a los casos de uso ni al motor de paginación.
-- Utiliza el contrato del repositorio, nunca tipos generados por Cornucopia. Mantener las restricciones de acceso en SQL y usar consultas atómicas o transacciones para evitar carreras entre comprobaciones y modificaciones. Definir explícitamente la frontera transaccional cuando corresponda.
-- Probar casos de uso directamente con repositorios falsos, sin peticiones HTTP; mantener pruebas HTTP para autenticación, validación y traducción de respuestas, y PostgreSQL aislado para persistencia e integridad.
-
-Todas las operaciones de usuarios y productos, incluido `/me` y el alias anidado, usan casos de uso. Los providers y la hidratación siguen formando parte de la infraestructura de autenticación, no de la operación HTTP de `/me`.
-
-## Modelos del módulo y respuestas
-
-El recorrido habitual es:
-
-```text
-Tipo generado por Cornucopia → Modelo del módulo → JSON
-                              negocio + salida
-```
-
-- Los tipos generados permanecen dentro de persistencia, no se exponen directamente como contrato HTTP.
-- Un modelo de `src/modules/<recurso>/domain/model.rs` puede compartir negocio y salida mediante `Serialize` y `ToSchema` si ambos contratos coinciden. La ubicación en `domain/` no elimina ese acoplamiento deliberado de representación ni exige duplicar modelos.
-- No crear DTO de salida ni conversiones idénticas por sistema.
-- Mantener separados los DTO de entrada: los campos admitidos no tienen por qué coincidir con los devueltos.
-- Revisar los campos nuevos de modelos serializados como cambios del contrato público. No exponer información interna o sensible.
-- Definir modelos de respuesta o proyecciones específicos cuando se necesiten campos, estructura o evolución distintos. No imponer un modelo completo único por entidad.
-
-## SQL y generación
-
-- `bootstrap/database.rs` configura el pool según la URL: `sslmode` ausente o `disable` usa `NoTls`; `require` usa TLS obligatorio con raíces públicas de Mozilla y verificación de hostname. No hay fallback sin cifrado, ni selección por hostname. Rechazar `prefer`, modos desconocidos o `sslmode` duplicado; no exponer credenciales en errores de configuración. La configuración de CA privadas o autenticación TLS de cliente queda fuera del soporte actual.
-
-- Usar PostgreSQL y consultas SQL explícitas y parametrizadas con Cornucopia. La implementación actual no usa ORM.
-- Seleccionar campos explícitos según cada operación. Usar proyecciones, joins, filtros y agregaciones cuando corresponda; no cargar datos innecesarios para descartarlos después.
-- La consulta sirve al contrato público declarado. Una columna nueva en el esquema no debe publicarse automáticamente.
-- Aplicar restricciones de propietario y relaciones en SQL. La validación HTTP y las firmas de cursor no sustituyen autorización ni consultas parametrizadas.
-- Mantener consultas, mapeos y migraciones coordinados. Regenerar Cornucopia contra el esquema actualizado; no editar manualmente su código generado.
-- La generación comprueba las consultas contra un esquema; Cargo no verifica que una base desplegada tenga las migraciones aplicadas.
-- Comprobar índices, planes de consulta, volumen y viajes a la base cuando el rendimiento sea relevante; SQL directo no garantiza por sí mismo un mejor rendimiento.
-- Mantener la coordinación de negocio y efectos externos fuera de persistencia.
-
-## Referencias
-
-Aplicar también los contratos de [autenticación](authentication.md), [paginación](pagination.md) y [recursos anidados](nested-resources.md).
+Las políticas específicas de [recursos anidados](nested-resources.md), [identidad local](authentication.md), [listados](pagination.md) y [evaluación de agentes](model-evaluation.md) permanecen junto a esta aplicación. Las reflexiones personales y el relato del proceso se documentan fuera del repositorio de código.

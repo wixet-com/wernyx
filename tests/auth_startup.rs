@@ -13,7 +13,9 @@ fn command() -> Command {
         .env(
             "CURSOR_HMAC_KEY",
             "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
-        );
+        )
+        // Estas pruebas cubren autenticación; las métricas tienen las suyas.
+        .env("OTEL_SDK_DISABLED", "true");
     command
 }
 
@@ -106,4 +108,36 @@ fn aws_configuration_is_checked_without_entering_lambda_runtime() {
         .env("AUTH_AWS_ACCOUNT_ID", "not-an-account")
         .env("AUTH_ISSUER", "https://auth.example.test");
     assert!(rejected(command).contains("AUTH_AWS_ACCOUNT_ID"));
+}
+
+/// Configuración válida hasta el arranque de métricas, que ocurre antes de conectar.
+#[cfg(all(feature = "otel", feature = "auth-better-auth-jwt"))]
+fn otel_startup() -> Command {
+    let mut command = command();
+    command
+        .env_remove("OTEL_SDK_DISABLED")
+        .env("AUTH_PROVIDER", "better-auth-jwt")
+        .env("AUTH_ISSUER", "https://auth.example.test")
+        .env("AUTH_AUDIENCE", "application")
+        .env("AUTH_JWKS_URL", "http://127.0.0.1:1/keys");
+    command
+}
+
+#[cfg(all(feature = "otel", feature = "auth-better-auth-jwt"))]
+#[test]
+fn otel_requires_explicit_valid_configuration() {
+    assert!(rejected(otel_startup()).contains("OTEL_SERVICE_NAME"));
+    let mut command = otel_startup();
+    command.env("OTEL_SDK_DISABLED", "maybe");
+    assert!(rejected(command).contains("OTEL_SDK_DISABLED"));
+    let mut command = otel_startup();
+    command
+        .env("OTEL_SERVICE_NAME", "api")
+        .env("OTEL_METRICS_EXPORTER", "console");
+    assert!(rejected(command).contains("OTEL_METRICS_EXPORTER"));
+    let mut command = otel_startup();
+    command
+        .env("OTEL_SERVICE_NAME", "señal")
+        .env("OTEL_METRICS_EXPORTER", "emf");
+    assert!(rejected(command).contains("namespace"));
 }
