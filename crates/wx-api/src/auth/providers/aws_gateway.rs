@@ -4,10 +4,15 @@
 use axum::http::{header::AUTHORIZATION, request::Parts};
 use lambda_http::{RequestExt, request::RequestContext};
 
-use super::super::{AuthIdentity, AuthenticationProvider, auth_profile};
-use crate::http::ApiError;
+use super::super::{AuthIdentity, AuthProfile, AuthenticationProvider};
+use crate::{
+    error::{ConfigError, ensure_config},
+    http::ApiError,
+};
 
+/// API y cuenta de AWS cuyo authorizer se acepta, e issuer de los tokens que verifica.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct AwsGatewayConfig {
     pub api_id: String,
     pub account_id: String,
@@ -15,19 +20,35 @@ pub struct AwsGatewayConfig {
 }
 
 impl AwsGatewayConfig {
-    pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(
+    /// Sin validar: [`AwsGatewayProvider::new`] llama a [`Self::validate`].
+    pub fn new(
+        api_id: impl Into<String>,
+        account_id: impl Into<String>,
+        issuer: impl Into<String>,
+    ) -> Self {
+        Self {
+            api_id: api_id.into(),
+            account_id: account_id.into(),
+            issuer: issuer.into(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        ensure_config!(
             !self.api_id.is_empty()
                 && self.api_id.len() <= 128
                 && self.api_id.bytes().all(|b| b.is_ascii_alphanumeric()),
+            "AUTH_AWS_API_ID",
             "AUTH_AWS_API_ID no es válido"
         );
-        anyhow::ensure!(
+        ensure_config!(
             self.account_id.len() == 12 && self.account_id.bytes().all(|b| b.is_ascii_digit()),
+            "AUTH_AWS_ACCOUNT_ID",
             "AUTH_AWS_ACCOUNT_ID debe tener 12 dígitos"
         );
-        anyhow::ensure!(
+        ensure_config!(
             !self.issuer.is_empty() && self.issuer.len() <= 2048,
+            "AUTH_ISSUER",
             "AUTH_ISSUER no es válido"
         );
         Ok(())
@@ -40,7 +61,7 @@ pub struct AwsGatewayProvider {
 }
 
 impl AwsGatewayProvider {
-    pub fn new(config: AwsGatewayConfig) -> anyhow::Result<Self> {
+    pub fn new(config: AwsGatewayConfig) -> Result<Self, ConfigError> {
         config.validate()?;
         Ok(Self { config })
     }
@@ -67,23 +88,18 @@ impl AuthenticationProvider for AwsGatewayProvider {
             }
             return Ok(None);
         };
-        let subject = jwt.claims.get("sub").ok_or(ApiError::Unauthorized)?;
-        if subject.is_empty()
-            || subject.len() > 512
-            || subject.chars().any(char::is_control)
-            || jwt.claims.get("iss") != Some(&self.config.issuer)
-        {
+        if jwt.claims.get("iss") != Some(&self.config.issuer) {
             return Err(ApiError::Unauthorized);
         }
-        Ok(Some(AuthIdentity {
-            issuer: self.config.issuer.clone(),
-            subject: subject.clone(),
-            profile: auth_profile(
-                jwt.claims.get("name").cloned(),
-                jwt.claims.get("email").cloned(),
-            )
-            .map_err(|_| ApiError::Unauthorized)?,
-        }))
+        let subject = jwt.claims.get("sub").ok_or(ApiError::Unauthorized)?;
+        let profile = AuthProfile::from_claims(
+            jwt.claims.get("name").cloned(),
+            jwt.claims.get("email").cloned(),
+        )
+        .map_err(|_| ApiError::Unauthorized)?;
+        AuthIdentity::new(self.config.issuer.clone(), subject.clone(), profile)
+            .map(Some)
+            .map_err(|_| ApiError::Unauthorized)
     }
 }
 
@@ -93,11 +109,11 @@ mod tests {
     use serde_json::{Value, json};
 
     fn provider() -> AwsGatewayProvider {
-        AwsGatewayProvider::new(AwsGatewayConfig {
-            api_id: "abc123".into(),
-            account_id: "123456789012".into(),
-            issuer: "https://auth.example.com".into(),
-        })
+        AwsGatewayProvider::new(AwsGatewayConfig::new(
+            "abc123",
+            "123456789012",
+            "https://auth.example.com",
+        ))
         .unwrap()
     }
 
@@ -134,7 +150,7 @@ mod tests {
     #[tokio::test]
     async fn axum_preserves_lambda_context_until_current_user_extraction() {
         use crate::auth::{AuthService, AuthenticatedUser, CurrentUser, UserResolver};
-        use axum::{Extension, Router, body::to_bytes, routing::get};
+        use axum::{Router, body::to_bytes, routing::get};
         use tower::ServiceExt;
 
         #[derive(Clone)]
@@ -163,7 +179,7 @@ mod tests {
                         user.email().to_owned()
                     }),
                 )
-                .layer(Extension(AuthService::new(provider(), Resolver)));
+                .with_state(AuthService::new(provider(), Resolver));
         let request =
             lambda_http::request::from_reader(serde_json::to_vec(&event()).unwrap().as_slice())
                 .unwrap();

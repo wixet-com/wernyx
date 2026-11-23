@@ -46,7 +46,7 @@ Siguen las convenciones semánticas de OpenTelemetry:
 - Las métricas incluyen los `500` por pánico y los `503` por límite de tiempo. Una petición cancelada por el cliente deja de contar como activa, pero no registra duración.
 - Las sondas `/health` y los preflight CORS no se miden.
 - Los buckets del histograma son los recomendados: 5 ms a 10 s.
-- Con `runtime-lambda` solo se registra `http.server.request.duration`. Las métricas de estado (peticiones en curso y pool) no aportan en Lambda: el envío ocurre después de responder, cuando no hay peticiones en curso, y cada entorno tiene un pool propio de vida corta. Solo añadirían líneas de log y métricas facturadas en cada invocación.
+- En el runtime Lambda solo se registra `http.server.request.duration`. Las métricas de estado (peticiones en curso y pool) no aportan en Lambda: el envío ocurre después de responder, cuando no hay peticiones en curso, y cada entorno tiene un pool propio de vida corta. Solo añadirían líneas de log y métricas facturadas en cada invocación.
 
 ## Métricas de negocio
 
@@ -179,7 +179,7 @@ Composición en `build_app`:
 ```rust,ignore
 let order_metrics = OrderMetrics::new(&wx_api::metrics::meter("orders"));
 let (order_router, order_api) =
-    orders::router::router(order_repository, resources.cursor_signer.clone(), order_metrics);
+    orders::router::router(order_repository, signer.clone(), order_metrics);
 ```
 
 Las métricas de negocio no pasan al dominio: el repositorio devuelve el resultado y el caso de uso registra.

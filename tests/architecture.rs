@@ -159,6 +159,93 @@ fn removed_layouts_do_not_come_back() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Dependencias de la API pública de wx-api
+// ---------------------------------------------------------------------------------------------
+
+const DEPENDENCIES_GUIDE: &str = "wx_api::guides::application_structure (crates/wx-api/docs/application-structure.md), «Dependencias de la API pública»";
+
+/// Crates que `wx_api` reexporta (`pub use <crate>;` en `crates/wx-api/src/lib.rs`) porque sus
+/// tipos aparecen en su API pública.
+fn reexported_crates() -> Vec<String> {
+    parse(&root().join("crates/wx-api/src/lib.rs"))
+        .items
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Use(item) if matches!(item.vis, syn::Visibility::Public(_)) => match item.tree {
+                UseTree::Name(name) => Some(name.ident.to_string()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// `wx_api::axum::Router` es `axum::Router`: las reglas que prohíben un crate se aplican también
+/// a su reexportación.
+fn canonical(path: &[String], reexported: &[String]) -> String {
+    match path {
+        [first, second, ..] if first == "wx_api" && reexported.contains(second) => {
+            path[1..].join("::")
+        }
+        _ => path.join("::"),
+    }
+}
+
+#[test]
+fn public_api_dependencies_have_the_version_of_wx_api() {
+    let mut violations = Violations::default();
+    let reexported = reexported_crates();
+    for expected in [
+        "axum",
+        "utoipa",
+        "validator",
+        "uuid",
+        "tokio_postgres",
+        "anyhow",
+    ] {
+        assert!(
+            reexported.iter().any(|name| name == expected),
+            "wx_api debe reexportar `{expected}`: la prueba no puede leer crates/wx-api/src/lib.rs"
+        );
+    }
+
+    let lock = read(&root().join("Cargo.lock"));
+    for krate in &reexported {
+        let package = krate.replace('_', "-");
+        let header = format!("name = \"{package}\"");
+        let versions: Vec<&str> = lock
+            .lines()
+            .zip(lock.lines().skip(1))
+            .filter(|(name, _)| *name == header)
+            .filter_map(|(_, version)| version.strip_prefix("version = "))
+            .collect();
+        if versions.len() > 1 {
+            violations.push(
+                "Cargo.lock",
+                format!("tiene {} versiones de `{package}`: {}", versions.len(), versions.join(", ")),
+                "los tipos de dos versiones no son compatibles: alinear la dependencia directa con la versión de crates/wx-api/Cargo.toml",
+                DEPENDENCIES_GUIDE,
+            );
+        }
+    }
+
+    let manifest = read(&root().join("Cargo.toml"));
+    for section_name in ["dependencies", "dev-dependencies"] {
+        if section(&manifest, section_name)
+            .any(|line| line.split(['=', ' ', '.']).next() == Some("axum"))
+        {
+            violations.push(
+                "Cargo.toml",
+                format!("declara axum en [{section_name}]"),
+                "usar wx_api::axum: la aplicación no necesita derives de Axum",
+                DEPENDENCIES_GUIDE,
+            );
+        }
+    }
+    violations.assert_none("dependencias de la API pública");
+}
+
+// ---------------------------------------------------------------------------------------------
 // Dependencias entre capas
 // ---------------------------------------------------------------------------------------------
 
@@ -257,15 +344,65 @@ const LAYER_RULES: &[LayerRule] = &[
     },
 ];
 
+const COMPONENTS_GUIDE: &str =
+    "wx_api::guides::components (crates/wx-api/docs/components.md), «Configuración desde código»";
+
+/// Funciones que cambiarían la configuración o el subscriber por detrás de `wx_api::run`.
+const FORBIDDEN_CONFIGURATION_CALLS: &[(&str, &str)] = &[
+    (
+        "set_var",
+        "configurar desde código con Components::database_with / cursors_with; set_var es unsafe en Rust 2024 y no es seguro con hilos de Tokio",
+    ),
+    (
+        "remove_var",
+        "configurar desde código con Components::database_with / cursors_with; remove_var es unsafe en Rust 2024 y no es seguro con hilos de Tokio",
+    ),
+    (
+        "set_global_default",
+        "añadir capas con Components::tracing_layer: otro subscriber global sustituye los logs del core",
+    ),
+];
+
+#[test]
+fn configuration_is_passed_to_wx_api_not_patched_around_it() {
+    let mut violations = Violations::default();
+    for dir in ["src", "crates/wx-api/src"] {
+        for file in production_files(&root().join(dir)) {
+            let ast = parse(&file);
+            let refs = References::of(&ast);
+            for (function, rule) in FORBIDDEN_CONFIGURATION_CALLS {
+                // El core instala su propio subscriber en observability.rs.
+                if *function == "set_global_default" && dir != "src" {
+                    continue;
+                }
+                if refs
+                    .paths
+                    .iter()
+                    .any(|path| path.last().is_some_and(|segment| segment == function))
+                {
+                    violations.push(
+                        &rel(&file),
+                        format!("usa {function}"),
+                        rule,
+                        COMPONENTS_GUIDE,
+                    );
+                }
+            }
+        }
+    }
+    violations.assert_none("configuración de los componentes");
+}
+
 #[test]
 fn layers_only_depend_on_what_they_may() {
     let mut violations = Violations::default();
+    let reexported = reexported_crates();
     for module in module_dirs() {
         for rule in LAYER_RULES {
             for file in production_files(&module.join(rule.layer)) {
                 let refs = References::of(&parse(&file));
                 for path in &refs.paths {
-                    let joined = path.join("::");
+                    let joined = canonical(path, &reexported);
                     let external = rule.external.iter().find(|prefix| {
                         joined == **prefix || joined.starts_with(&format!("{prefix}::"))
                     });

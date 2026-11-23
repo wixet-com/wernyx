@@ -38,12 +38,14 @@ impl utoipa::Modify for BearerAuth {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
+#[non_exhaustive]
 pub struct ValidationIssue {
     pub code: String,
     pub message: String,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
+#[non_exhaustive]
 pub struct ApiErrorResponse {
     pub code: String,
     pub message: String,
@@ -52,6 +54,7 @@ pub struct ApiErrorResponse {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ApiError {
     NotFound,
     Unauthorized,
@@ -130,8 +133,22 @@ impl IntoResponse for ApiError {
                 "La operación superó el tiempo máximo permitido",
                 None,
             ),
+            Self::Internal(error) if crate::database::is_unavailable(&error) => {
+                // Situación temporal de la infraestructura, no un fallo de la operación: el
+                // cliente puede reintentar. Se registra como aviso, sin backtrace.
+                tracing::warn!(
+                    error = crate::error::describe(&error),
+                    "PostgreSQL no disponible"
+                );
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "service_unavailable",
+                    "El servicio no está disponible temporalmente",
+                    None,
+                )
+            }
             Self::Internal(error) => {
-                tracing::error!(error = format!("{error:#}"), "Error interno");
+                log_internal_error(&error);
                 return internal_error_response();
             }
             Self::Validation(errors) => {
@@ -188,6 +205,22 @@ impl IntoResponse for ApiError {
             );
         }
         response
+    }
+}
+
+/// Registra un error técnico sin datos de filas (ver [`crate::error::describe`]) y, si se
+/// capturó (`RUST_LIB_BACKTRACE=1` o `RUST_BACKTRACE=1`), dónde se creó el `anyhow::Error`:
+/// normalmente el `?` del adaptador que convirtió el error de PostgreSQL.
+fn log_internal_error(error: &anyhow::Error) {
+    let backtrace = error.backtrace();
+    if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
+        tracing::error!(
+            error = crate::error::describe(error),
+            backtrace = %backtrace,
+            "Error interno"
+        );
+    } else {
+        tracing::error!(error = crate::error::describe(error), "Error interno");
     }
 }
 
@@ -328,6 +361,24 @@ mod tests {
         child: Child,
         #[validate(nested)]
         children: Vec<Child>,
+    }
+
+    #[tokio::test]
+    async fn unavailable_database_is_a_retryable_503_and_other_internal_errors_a_500() {
+        async fn body(response: Response) -> Value {
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap()
+        }
+        let unavailable = anyhow::Error::from(deadpool_postgres::PoolError::Timeout(
+            deadpool_postgres::TimeoutType::Wait,
+        ));
+        let response = ApiError::from(crate::application::ApplicationError::Internal(unavailable))
+            .into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body(response).await["code"], "service_unavailable");
+
+        let response = ApiError::Internal(anyhow::anyhow!("fallo")).into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body(response).await["code"], "internal_error");
     }
 
     #[tokio::test]

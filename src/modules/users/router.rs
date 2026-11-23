@@ -1,7 +1,12 @@
-use axum::{Router, routing::get};
 use utoipa::OpenApi;
+use wx_api::axum::{Router, extract::FromRef, routing::get};
 
-use super::{application::UseCases, domain::repository::UserRepository, features};
+use super::{
+    application::UseCases,
+    domain::{model::AppUser, repository::UserRepository},
+    features,
+};
+use wx_api::auth::AuthService;
 use wx_api::http::BearerAuth;
 use wx_api::pagination::CursorSigner;
 
@@ -16,9 +21,29 @@ use wx_api::pagination::CursorSigner;
 ), modifiers(&BearerAuth))]
 struct UsersApi;
 
+/// Estado de las rutas: casos de uso y autenticación (para `CurrentUser<AppUser>`).
+#[derive(Clone)]
+pub struct UsersState<R> {
+    use_cases: UseCases<R>,
+    auth: AuthService<AppUser>,
+}
+
+impl<R: Clone> FromRef<UsersState<R>> for UseCases<R> {
+    fn from_ref(state: &UsersState<R>) -> Self {
+        state.use_cases.clone()
+    }
+}
+
+impl<R> FromRef<UsersState<R>> for AuthService<AppUser> {
+    fn from_ref(state: &UsersState<R>) -> Self {
+        state.auth.clone()
+    }
+}
+
 pub fn router<R: UserRepository>(
     repository: R,
     signer: CursorSigner,
+    auth: AuthService<AppUser>,
 ) -> (Router, utoipa::openapi::OpenApi) {
     let router = Router::new()
         .route(
@@ -33,7 +58,10 @@ pub fn router<R: UserRepository>(
             "/me",
             get(features::me::handler::<R>).delete(features::delete_me::handler::<R>),
         )
-        .with_state(UseCases::new(repository, signer));
+        .with_state(UsersState {
+            use_cases: UseCases::new(repository, signer),
+            auth,
+        });
 
     (router, UsersApi::openapi())
 }

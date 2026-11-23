@@ -42,7 +42,7 @@ fn missing_and_unknown_providers_fail_closed() {
     assert!(startup(Some("anonymous-fallback")).contains("AUTH_PROVIDER"));
 }
 
-#[cfg(not(feature = "runtime-lambda"))]
+/// Sin `AWS_LAMBDA_RUNTIME_API` ni `WX_RUNTIME`, el runtime es HTTP en cualquier build.
 #[test]
 fn invalid_port_fails_before_authentication_and_database_access() {
     for value in ["", "0", "65536", "-1", "not-a-port"] {
@@ -52,29 +52,155 @@ fn invalid_port_fails_before_authentication_and_database_access() {
     }
 }
 
-#[cfg(feature = "runtime-lambda")]
 #[test]
-fn lambda_ignores_http_listener_port() {
+fn lambda_is_detected_by_its_runtime_api_and_ignores_the_listener_port() {
     let mut command = command();
-    command.env("PORT", "not-a-port");
+    command
+        .env("AWS_LAMBDA_RUNTIME_API", "127.0.0.1:9001")
+        .env("PORT", "not-a-port");
     let message = rejected(command);
-    assert!(message.contains("AUTH_PROVIDER"));
     assert!(!message.contains("PORT debe ser"));
+    if cfg!(feature = "runtime-lambda") {
+        assert!(message.contains("AUTH_PROVIDER"));
+    } else {
+        // Sin el runtime compilado no se sirve HTTP en su lugar.
+        assert!(message.contains("--features runtime-lambda"));
+        assert!(message.contains("WX_RUNTIME=http"));
+    }
+}
+
+#[test]
+fn explicit_runtime_overrides_detection() {
+    // Lambda Web Adapter: servidor HTTP dentro de Lambda.
+    let mut http_in_lambda = command();
+    http_in_lambda
+        .env("AWS_LAMBDA_RUNTIME_API", "127.0.0.1:9001")
+        .env("WX_RUNTIME", "http")
+        .env("PORT", "not-a-port");
+    assert!(rejected(http_in_lambda).contains("PORT debe ser"));
+
+    let mut forced_lambda = command();
+    forced_lambda
+        .env("WX_RUNTIME", "lambda")
+        .env("PORT", "not-a-port");
+    let message = rejected(forced_lambda);
+    if cfg!(feature = "runtime-lambda") {
+        assert!(message.contains("AUTH_PROVIDER"));
+    } else {
+        assert!(message.contains("--features runtime-lambda"));
+    }
+
+    let mut unknown = command();
+    unknown.env("WX_RUNTIME", "container");
+    let message = rejected(unknown);
+    assert!(message.contains("WX_RUNTIME debe ser http o lambda"));
+    assert!(!message.contains("container"));
 }
 
 #[test]
 fn selected_provider_must_be_compiled_and_configured() {
-    let aws = startup(Some("aws-gateway"));
+    let mut aws = command();
+    aws.env("AUTH_PROVIDER", "aws-gateway")
+        .env("AWS_LAMBDA_RUNTIME_API", "127.0.0.1:9001");
+    let aws = rejected(aws);
     if cfg!(feature = "auth-aws-gateway") {
         assert!(aws.contains("AUTH_AWS_API_ID"));
+    } else if cfg!(feature = "runtime-lambda") {
+        assert!(aws.contains("--features auth-aws-gateway"));
+    } else {
+        assert!(aws.contains("--features runtime-lambda"));
+    }
+    let aws = startup(Some("aws-gateway"));
+    if cfg!(feature = "auth-aws-gateway") {
+        assert!(aws.contains("requiere el runtime Lambda"));
     } else {
         assert!(aws.contains("--features auth-aws-gateway"));
     }
-    let jwt = startup(Some("better-auth-jwt"));
-    if cfg!(feature = "auth-better-auth-jwt") {
-        assert!(jwt.contains("AUTH_ISSUER"));
-    } else {
-        assert!(jwt.contains("--features auth-better-auth-jwt"));
+    // Cada provider exige su feature y, compilado, su primera variable obligatoria.
+    for (provider, feature, compiled, first_variable) in [
+        (
+            "better-auth-jwt",
+            "auth-better-auth-jwt",
+            cfg!(feature = "auth-better-auth-jwt"),
+            "AUTH_ISSUER",
+        ),
+        (
+            "jwt",
+            "auth-jwt",
+            cfg!(feature = "auth-jwt"),
+            "AUTH_JWT_ALGORITHM",
+        ),
+        (
+            "cognito",
+            "auth-cognito",
+            cfg!(feature = "auth-cognito"),
+            "AUTH_COGNITO_TOKEN_USE",
+        ),
+    ] {
+        let message = startup(Some(provider));
+        if compiled {
+            assert!(message.contains(first_variable), "{provider}: {message}");
+        } else {
+            assert!(
+                message.contains(&format!("--features {feature}")),
+                "{provider}: {message}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "auth-jwt")]
+#[test]
+fn generic_jwt_requires_an_explicit_supported_algorithm() {
+    for (algorithm, expected) in [
+        ("HS256", "AUTH_JWT_ALGORITHM debe ser EdDSA, RS256 o ES256"),
+        ("rs256", "AUTH_JWT_ALGORITHM debe ser EdDSA, RS256 o ES256"),
+        // Válido: la configuración sigue hasta la primera variable que falta.
+        ("RS256", "AUTH_ISSUER"),
+    ] {
+        let mut command = command();
+        command
+            .env("AUTH_PROVIDER", "jwt")
+            .env("AUTH_JWT_ALGORITHM", algorithm);
+        let message = rejected(command);
+        assert!(message.contains(expected), "{algorithm}: {message}");
+        if algorithm != "RS256" {
+            assert!(!message.contains(algorithm), "no repetir el valor recibido");
+        }
+    }
+}
+
+#[cfg(feature = "auth-cognito")]
+#[test]
+fn cognito_configuration_is_checked_before_jwks_or_database_access() {
+    for (name, value, expected) in [
+        (
+            "AUTH_COGNITO_TOKEN_USE",
+            "refresh",
+            "AUTH_COGNITO_TOKEN_USE debe ser access o id",
+        ),
+        (
+            "AUTH_COGNITO_USER_POOL_ID",
+            "evil.example/x_abc",
+            "AUTH_COGNITO_USER_POOL_ID",
+        ),
+        (
+            "AUTH_COGNITO_CLIENT_ID",
+            "client/1",
+            "AUTH_COGNITO_CLIENT_ID",
+        ),
+        ("AUTH_JWKS_CACHE_SECONDS", "0", "AUTH_JWKS_CACHE_SECONDS"),
+    ] {
+        let mut command = command();
+        command
+            .env("AUTH_PROVIDER", "cognito")
+            .env("AUTH_COGNITO_TOKEN_USE", "access")
+            .env("AUTH_COGNITO_USER_POOL_ID", "eu-west-1_AbCdEf123")
+            .env("AUTH_COGNITO_CLIENT_ID", "client1")
+            .env(name, value);
+        let message = rejected(command);
+        assert!(message.contains(expected), "{name}: {message}");
+        assert!(!message.contains("error sending request"));
     }
 }
 
@@ -103,6 +229,7 @@ fn jwt_configuration_is_checked_before_jwks_or_database_access() {
 fn aws_configuration_is_checked_without_entering_lambda_runtime() {
     let mut command = command();
     command
+        .env("AWS_LAMBDA_RUNTIME_API", "127.0.0.1:9001")
         .env("AUTH_PROVIDER", "aws-gateway")
         .env("AUTH_AWS_API_ID", "valid123")
         .env("AUTH_AWS_ACCOUNT_ID", "not-an-account")

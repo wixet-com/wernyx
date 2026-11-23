@@ -1,13 +1,12 @@
 use std::sync::{Arc, Mutex};
 
-use axum::{
-    Extension,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode, request::Parts},
-};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
+use wx_api::axum::{
+    body::{Body, to_bytes},
+    http::{Request, StatusCode, request::Parts},
+};
 
 use super::{
     domain::{
@@ -130,11 +129,9 @@ impl AuthenticationProvider for TestProvider {
             .unwrap_or_default()
             .strip_prefix("Bearer ")
             .unwrap_or_default();
-        Ok(Some(AuthIdentity {
-            issuer: "test".into(),
-            subject: subject.into(),
-            profile: None,
-        }))
+        AuthIdentity::new("test", subject, None)
+            .map(Some)
+            .map_err(|_| ApiError::Unauthorized)
     }
 }
 
@@ -156,17 +153,18 @@ impl UserResolver for TestResolver {
     }
 }
 
-fn app() -> (axum::Router, FakeRepository) {
+fn app() -> (wx_api::axum::Router, FakeRepository) {
     let repository = FakeRepository::default();
-    let (router, _) = router::router(repository.clone(), CursorSigner::from_key([7; 32]));
-    (
-        router.layer(Extension(AuthService::new(TestProvider, TestResolver))),
-        repository,
-    )
+    let (router, _) = router::router(
+        repository.clone(),
+        CursorSigner::from_key([7; 32]),
+        AuthService::new(TestProvider, TestResolver),
+    );
+    (router, repository)
 }
 
 async fn send(
-    app: axum::Router,
+    app: wx_api::axum::Router,
     method: &str,
     uri: &str,
     subject: Option<&str>,
@@ -527,7 +525,11 @@ async fn use_cases_are_transport_independent_and_nested_authorization_precedes_r
 
 #[test]
 fn openapi_declares_bearer_auth_and_expected_contracts() {
-    let (_, openapi) = router::router(FakeRepository::default(), CursorSigner::from_key([7; 32]));
+    let (_, openapi) = router::router(
+        FakeRepository::default(),
+        CursorSigner::from_key([7; 32]),
+        wx_api::auth::testing::anonymous(),
+    );
     let document = serde_json::to_value(openapi).unwrap();
     for path in ["/products", "/products/{id}", "/users/{id}/products"] {
         let operations = document["paths"][path].as_object().unwrap();

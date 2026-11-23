@@ -4,6 +4,10 @@
 #[doc = include_str!("../docs/configuration.md")]
 pub mod configuration {}
 
+/// Components declared in `main` and received by `build_app`, checked at compile time.
+#[doc = include_str!("../docs/components.md")]
+pub mod components {}
+
 /// Authentication, identity, and provider behavior.
 #[doc = include_str!("../docs/authentication.md")]
 pub mod authentication {}
@@ -16,7 +20,7 @@ pub mod pagination {}
 #[doc = include_str!("../docs/transactions.md")]
 pub mod transactions {}
 
-/// Business errors: which `ApplicationError` variant to use and how to detect conflicts.
+/// Errors: which `ApplicationError` variant to use, conflicts, technical and startup errors.
 #[doc = include_str!("../docs/errors.md")]
 pub mod errors {}
 

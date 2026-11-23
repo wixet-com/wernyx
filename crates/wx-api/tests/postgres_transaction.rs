@@ -10,7 +10,7 @@ use anyhow::{Context, ensure};
 use deadpool_postgres::{Manager, Pool};
 use tokio::sync::Barrier;
 use tokio_postgres::{NoTls, error::SqlState};
-use wx_api::database::{Isolation, MAX_TRANSACTION_ATTEMPTS, transaction};
+use wx_api::database::{Isolation, MAX_TRANSACTION_ATTEMPTS, TransactionError, transaction};
 
 /// Provoca un error con el SQLSTATE indicado sin depender de la concurrencia.
 const RAISE_SERIALIZATION_FAILURE: &str =
@@ -25,7 +25,12 @@ async fn count(pool: &Pool) -> anyhow::Result<i64> {
         .get(0))
 }
 
-fn sql_state(error: &anyhow::Error) -> Option<&SqlState> {
+fn sql_state(error: &TransactionError) -> Option<&SqlState> {
+    let (TransactionError::RetriesExhausted { source: error, .. }
+    | TransactionError::Failed(error)) = error
+    else {
+        return None;
+    };
     error
         .chain()
         .find_map(|cause| cause.downcast_ref::<tokio_postgres::Error>())
@@ -48,7 +53,7 @@ async fn commits_on_ok_and_rolls_back_on_error(pool: &Pool) -> anyhow::Result<()
     .await?;
     ensure!(inserted == 2 && count(pool).await? == 2, "No confirmó");
 
-    let result: anyhow::Result<()> =
+    let result: Result<(), TransactionError> =
         transaction(pool, Isolation::ReadCommitted, "c", |tx, name| {
             Box::pin(async move {
                 tx.execute("INSERT INTO items (name) VALUES ($1)", &[&name])
@@ -121,6 +126,10 @@ async fn retries_transient_conflicts_and_gives_up_after_limit(pool: &Pool) -> an
     .await
     .unwrap_err();
     ensure!(attempts.load(Ordering::SeqCst) == MAX_TRANSACTION_ATTEMPTS);
+    ensure!(
+        matches!(error, TransactionError::RetriesExhausted { attempts, .. } if attempts == MAX_TRANSACTION_ATTEMPTS),
+        "Debía indicar que agotó los reintentos: {error:?}"
+    );
     ensure!(sql_state(&error) == Some(&SqlState::T_R_SERIALIZATION_FAILURE));
     Ok(())
 }
@@ -131,15 +140,36 @@ async fn does_not_retry_other_errors(pool: &Pool) -> anyhow::Result<()> {
         Box::pin(async move {
             attempts.fetch_add(1, Ordering::SeqCst);
             // `name` es UNIQUE: la segunda inserción viola la restricción.
-            tx.batch_execute("INSERT INTO items (name) VALUES ('dup'), ('dup')")
-                .await?;
+            tx.batch_execute(
+                "INSERT INTO items (name) VALUES ('valor-privado'), ('valor-privado')",
+            )
+            .await?;
             Ok(())
         })
     })
     .await
     .unwrap_err();
     ensure!(attempts.load(Ordering::SeqCst) == 1, "No debía reintentar");
+    ensure!(
+        matches!(error, TransactionError::Failed(_)),
+        "No era un conflicto reintentable: {error:?}"
+    );
     ensure!(sql_state(&error) == Some(&SqlState::UNIQUE_VIOLATION));
+
+    // DETAIL de PostgreSQL incluye los valores de la fila (`Key (name)=(valor-privado)`): la descripción
+    // de wx_api conserva SQLSTATE y restricción, pero nunca el valor.
+    let TransactionError::Failed(source) = error else {
+        unreachable!()
+    };
+    let described = format!("{:?}", wx_api::Error::Application(source));
+    ensure!(
+        described.contains("23505") && described.contains("items_name_key"),
+        "Debía conservar SQLSTATE y restricción: {described}"
+    );
+    ensure!(
+        !described.contains("valor-privado") && !described.contains("DETAIL"),
+        "No debía incluir valores de la fila: {described}"
+    );
     Ok(())
 }
 

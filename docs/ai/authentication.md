@@ -8,7 +8,7 @@ Esta nota describe exclusivamente el resolver y las rutas de este backend.
 
 ## Composición y rutas
 
-`bootstrap::build_app` construye `PostgresUserRepository` y lo proporciona a `resources.auth_service(...)`. El resolver está en `src/modules/users/infrastructure/postgres_repository.rs`; implementa el contrato de `wx_api::auth::UserResolver` usando el modelo local `AppUser` de `users/domain/model.rs`.
+`main` declara `.auth()` en `Components`. `bootstrap::build_app` construye `PostgresUserRepository`, lo proporciona a `resources.auth_service(...)` y pasa el `AuthService<AppUser>` resultante a los routers de usuarios y productos, que lo guardan en su estado (`UsersState`, `ProductsState`) con `impl FromRef`. El resolver está en `src/modules/users/infrastructure/postgres_repository.rs`; implementa el contrato de `wx_api::auth::UserResolver` usando el modelo local `AppUser` de `users/domain/model.rs`.
 
 - `GET /me`: protegido; devuelve el usuario local hidratado.
 - `DELETE /me`: protegido; baja de la cuenta autenticada y de todos sus productos en una sola sentencia atómica. El UUID sale del usuario hidratado. Devuelve `404` si una baja concurrente ya la eliminó.
@@ -22,7 +22,7 @@ Los handlers convierten identidad/DTO en datos del caso de uso; no pasan `Curren
 
 El esquema define email, issuer/subject y su restricción única. Las filas sin issuer/subject quedan sin vínculo y el CRUD público no permite asignar identidades externas.
 
-El resolver busca por el par exacto issuer/subject. Si existe, hidrata sin sobrescribir el perfil. Si no existe y la identidad verificada aporta un perfil completo válido, crea el usuario local: `name → first_name`, `last_name = ''`, email normalizado y UUIDv7 generado por PostgreSQL. No enlaza por email ni copia roles. La validación del perfil se realiza en el provider del core, no se repite en persistencia.
+El resolver busca por el par exacto issuer/subject. Si existe, hidrata sin sobrescribir el perfil. Si no existe y la identidad verificada aporta un perfil completo válido, crea el usuario local: `name → first_name`, `last_name = ''`, email normalizado y UUIDv7 generado por PostgreSQL. No enlaza por email ni copia roles. La validación del perfil se realiza en el provider del core, no se repite en persistencia. Con `AUTH_PROVIDER=cognito` y access tokens, Cognito no envía `name` ni `email` salvo que un trigger *pre token generation* los añada: sin ellos, las cuentas ya vinculadas funcionan, pero las nuevas reciben `403`.
 
 La inserción parametrizada y el upsert sobre issuer/subject hacen el alta atómica: accesos concurrentes obtienen el UUID ganador sin sobrescribir sus nombres o email. Una identidad nueva sin perfil suficiente no se aprovisiona; una ya enlazada puede hidratarse sin volver a aportar perfil.
 

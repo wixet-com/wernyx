@@ -14,12 +14,12 @@ El core es el crate **`wx-api`** (Wixet API), ubicado en [`crates/wx-api/`](crat
 
 ```rust
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    wx_api::run(bootstrap::build_app).await
+async fn main() -> Result<(), wx_api::Error> {
+    wx_api::run(Components::new().database().cursors().auth(), bootstrap::build_app).await
 }
 ```
 
-El core prepara configuración, pool y firmante; `build_app` conecta repositorios, resolver local y routers/OpenAPI. El core instala la infraestructura común y ejecuta HTTP o Lambda. La composición se realiza una vez al arrancar, sin un sistema de plugins por petición. El workspace contiene la aplicación, `wx-api` y el crate `database` generado por Cornucopia; no se ha publicado ninguna biblioteca. Las features de arranque de la aplicación reenvían las del mismo nombre a `wx-api`.
+El `main` declara los componentes que usa (base de datos, cursores, autenticación) y `build_app` los recibe ya validados en `Resources`; pedir uno no declarado no compila. `build_app` conecta repositorios, resolver local y routers/OpenAPI. El core instala la infraestructura común y ejecuta HTTP o Lambda. La composición se realiza una vez al arrancar, sin un sistema de plugins por petición. El workspace contiene la aplicación, `wx-api` y el crate `database` generado por Cornucopia; no se ha publicado ninguna biblioteca. Las features de arranque de la aplicación reenvían las del mismo nombre a `wx-api`.
 
 Las guías genéricas se mantienen únicamente en el crate y viajan con él: [configuración](crates/wx-api/docs/configuration.md), [autenticación](crates/wx-api/docs/authentication.md), [paginación](crates/wx-api/docs/pagination.md), [transacciones](crates/wx-api/docs/transactions.md), [métricas](crates/wx-api/docs/metrics.md) y [estructura](crates/wx-api/docs/application-structure.md). Este README y `docs/ai/` describen el backend de ejemplo y cómo aplicar aquí esos contratos. También pueden consultarse desde rustdoc con `cargo doc -p wx-api --all-features --no-deps --open`.
 
@@ -38,9 +38,11 @@ La [evaluación de modelos nuevos](docs/ai/model-evaluation.md) contiene el enca
 | Modo | Feature de compilación | `AUTH_PROVIDER` | Dónde se verifica el JWT |
 |---|---|---|---|
 | HTTP local + Better Auth | `auth-better-auth-jwt` | `better-auth-jwt` | En esta API, mediante JWKS |
+| HTTP o Lambda + Amazon Cognito | `auth-cognito` | `cognito` | En esta API, mediante el JWKS del user pool |
+| HTTP o Lambda + otro emisor OIDC | `auth-jwt` | `jwt` | En esta API, mediante JWKS (EdDSA, RS256 o ES256) |
 | AWS HTTP API Gateway → Lambda | `auth-aws-gateway` | `aws-gateway` | En el authorizer JWT de API Gateway |
 
-**Se necesitan ambas cosas:** la feature incorpora el provider al binario y `AUTH_PROVIDER` selecciona su configuración al arrancar. No hay provider por defecto; `cargo run` sin una feature de autenticación no basta para arrancar la aplicación.
+**Se necesitan ambas cosas:** la feature incorpora el provider al binario y `AUTH_PROVIDER` selecciona su configuración al arrancar. El runtime no depende de las features: se usa Lambda cuando existe `AWS_LAMBDA_RUNTIME_API` y servidor HTTP en otro caso. No hay provider por defecto; `cargo run` sin una feature de autenticación no basta para arrancar la aplicación.
 
 ## Requisitos y preparación común
 
@@ -91,6 +93,33 @@ export CURSOR_HMAC_KEY='<resultado del comando anterior>'
 
 Debe representar exactamente 32 bytes en Base64 estándar. Conservarla entre reinicios y compartirla entre réplicas; cambiarla invalida los cursores anteriores. No subirla a Git. No es un token de autenticación ni el secreto de Better Auth: los cursores los genera automáticamente la API en `next_cursor`.
 
+### De dónde sale la configuración
+
+`src/main.rs` declara los componentes (`Components::new().database().cursors().auth()`) y `wx_api::run` lee sus variables de entorno antes de llamar a `bootstrap::build_app`, que recibe el pool, el firmante de cursores y el servicio de autenticación ya construidos. Ni el `main` ni el bootstrap leen variables.
+
+| Declaración | Variables |
+|---|---|
+| `.database()` | `DATABASE_URL`; opcionales `DATABASE_POOL_MAX_SIZE` (20 por defecto, 2 en Lambda) y `DATABASE_POOL_TIMEOUT_SECONDS` (5) |
+| `.cursors()` | `CURSOR_HMAC_KEY` |
+| `.auth()` | `AUTH_PROVIDER` y las del provider elegido |
+| Siempre | `LOG_FORMAT`, `RUST_LOG`, `WX_RUNTIME`, `PORT`, `REQUEST_TIMEOUT_SECONDS`, `CORS_ALLOWED_ORIGINS`, `OTEL_*` |
+
+Esta aplicación usa solo variables de entorno. Si algún valor tuviera que obtenerse al arrancar desde otro sitio (AWS Secrets Manager, SSM, Vault), se cambia la declaración del `main` por su variante `_with`, sin tocar `build_app`:
+
+```rust
+use wx_api::{database::DatabaseConfig, pagination::CursorSigner};
+
+// Función propia de la aplicación; sus errores se envuelven como `wx_api::Error::Application`.
+let secrets = read_secrets().await.map_err(wx_api::Error::Application)?;
+let components = Components::new()
+    .database_with(DatabaseConfig::new(secrets.database_url).max_connections(5))
+    .cursors_with(CursorSigner::from_base64(&secrets.cursor_key)?)
+    .auth();
+wx_api::run(components, bootstrap::build_app).await
+```
+
+Con `_with` no se leen las variables de ese componente, y los valores no indicados toman los predeterminados de la biblioteca, no los del entorno. No usar `std::env::set_var`: es `unsafe` en Rust 2024 y `tests/architecture.rs` lo rechaza. Para configurar la autenticación desde código, no se declara `.auth()` y se construye el provider en `build_app`. Ver «Configuración desde código» en la [guía de componentes](crates/wx-api/docs/components.md) y todas las variables en la de [configuración](crates/wx-api/docs/configuration.md).
+
 ## 1. Arrancar en local con Better Auth
 
 ### Preparar Better Auth
@@ -99,7 +128,7 @@ El servicio Better Auth debe estar ejecutándose, por ejemplo en `http://localho
 
 Configurar su plugin JWT con:
 
-- Algoritmo **EdDSA con Ed25519**, predeterminado de Better Auth. El verificador directo no admite RS256 ni otros algoritmos; no requiere configuración para elegir algoritmo.
+- Algoritmo **EdDSA con Ed25519**, predeterminado de Better Auth. El preset `better-auth-jwt` solo admite ese algoritmo; no requiere configuración para elegirlo.
 - Un issuer y una audience explícitos, que coincidan exactamente con los valores configurados en la API.
 - `sub` igual al identificador estable del usuario de Better Auth.
 - Claims `name` y `email` para crear automáticamente el usuario local en su primer acceso. El nombre completo se guarda en `first_name`, dejando `last_name` vacío.
@@ -193,7 +222,7 @@ curl -H "Authorization: Bearer $ACCESS_TOKEN" http://localhost:3000/me
 
 ## 2. Ejecutar con AWS HTTP API Gateway y Lambda
 
-En este modo la aplicación **no abre un puerto HTTP**. API Gateway verifica la credencial y Lambda recibe el contexto del authorizer. El binario no incluye el verificador JWT local ni su cliente JWKS.
+En este modo la aplicación **no abre un puerto HTTP**: al detectar `AWS_LAMBDA_RUNTIME_API`, que Lambda define siempre, atiende invocaciones (ver [runtime](crates/wx-api/docs/configuration.md#runtime)). API Gateway verifica la credencial y Lambda recibe el contexto del authorizer. El binario no incluye el verificador JWT local ni su cliente JWKS.
 
 ### Compilar y empaquetar
 
@@ -212,7 +241,7 @@ Para comprobar únicamente la compilación en tu máquina, sin producir necesari
 cargo build --release --no-default-features --features auth-aws-gateway
 ```
 
-Ejecutar ese binario con `cargo run` no inicia un servidor local: necesita el entorno del runtime Lambda.
+Ejecutar ese binario fuera de Lambda arrancaría el runtime HTTP, y `AUTH_PROVIDER=aws-gateway` lo rechaza porque el contexto del authorizer solo llega en Lambda. Para probarlo en local, usar `cargo lambda watch` como en la sección de métricas.
 
 ### Variables de entorno de la función
 
@@ -222,7 +251,7 @@ Configurar las variables del [modo AWS descrito por wx-api](crates/wx-api/docs/c
 
 Cumplir las [obligaciones de despliegue del provider AWS](crates/wx-api/docs/authentication.md#aws-http-api-v2-y-lambda): payload v2, authorizer compatible, restricciones IAM y conectividad. En este backend, asignar el authorizer a `GET /me`, `DELETE /me`, `GET /products`, `POST /products`, `DELETE /products/{id}` y `GET /users/{id}/products`. Las rutas públicas no lo exigen.
 
-El JWT EdDSA predeterminado de Better Auth/Neon no es compatible con el authorizer JWT nativo; para mantenerlo, usar el verificador directo dentro de Lambda como indica el core. No se ha validado un despliegue AWS real de esta aplicación.
+El JWT EdDSA predeterminado de Better Auth/Neon no es compatible con el authorizer JWT nativo; para mantenerlo, usar el verificador JWT dentro de Lambda (`runtime-lambda,auth-better-auth-jwt`). Con Cognito puede usarse su authorizer nativo (`aws-gateway`) o verificar en la API con `runtime-lambda,auth-cognito`; ver [variables de Cognito](crates/wx-api/docs/configuration.md#amazon-cognito). No se ha validado un despliegue AWS real de esta aplicación.
 
 ## Usuario local y rutas protegidas
 
@@ -316,6 +345,17 @@ La ruta anidada **no concede acceso a productos de otros usuarios**: un UUID de 
 | `/health/ready` devuelve `503` | PostgreSQL no responde en 2 s; el evento `WARN` indica la causa |
 
 ## Pruebas y documentación técnica
+
+El `justfile` agrupa las comprobaciones (requiere [just](https://github.com/casey/just); `just` sin argumentos las lista):
+
+```sh
+just check          # formato, clippy con y sin features, pruebas
+just features       # clippy en cada combinación de features (cargo-hack)
+just test-postgres  # pruebas ignoradas contra un PostgreSQL 18 desechable en Docker
+just release-check  # todo lo anterior, MSRV, rustdoc, cargo-semver-checks y CHANGELOG, antes de etiquetar wx-api
+```
+
+Los comandos equivalentes, uno a uno:
 
 ```sh
 cargo test

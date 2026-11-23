@@ -2,14 +2,7 @@ use std::{ops::RangeInclusive, time::Duration};
 
 use axum::http::HeaderValue;
 
-use crate::pagination::CursorSigner;
-
-pub(super) struct Configuration {
-    pub database_url: String,
-    pub cursor_signer: CursorSigner,
-    pub auth: AuthConfiguration,
-    pub http: HttpConfiguration,
-}
+use crate::{error::ConfigError, runtime::Runtime};
 
 /// Límites y políticas aplicados al router compuesto, tanto en HTTP como en Lambda.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +10,9 @@ pub(crate) struct HttpConfiguration {
     pub request_timeout: Duration,
     /// Orígenes de navegador autorizados por CORS; `None` no añade cabeceras CORS.
     pub cors_origins: Option<Vec<HeaderValue>>,
+    /// Registra `http.server.active_requests`; lo decide el runtime
+    /// (ver [`Runtime::state_metrics`]).
+    pub state_metrics: bool,
 }
 
 impl Default for HttpConfiguration {
@@ -24,6 +20,7 @@ impl Default for HttpConfiguration {
         Self {
             request_timeout: Duration::from_secs(DEFAULT_REQUEST_TIMEOUT_SECONDS),
             cors_origins: None,
+            state_metrics: true,
         }
     }
 }
@@ -31,8 +28,9 @@ impl Default for HttpConfiguration {
 const DEFAULT_REQUEST_TIMEOUT_SECONDS: u64 = 30;
 
 impl HttpConfiguration {
-    fn from_env() -> anyhow::Result<Self> {
+    pub fn from_env(runtime: &Runtime) -> Result<Self, ConfigError> {
         Ok(Self {
+            state_metrics: runtime.state_metrics(),
             request_timeout: seconds(
                 "REQUEST_TIMEOUT_SECONDS",
                 DEFAULT_REQUEST_TIMEOUT_SECONDS,
@@ -40,7 +38,8 @@ impl HttpConfiguration {
             )?,
             cors_origins: optional("CORS_ALLOWED_ORIGINS")?
                 .map(|value| parse_origins(&value))
-                .transpose()?,
+                .transpose()
+                .map_err(|error| ConfigError::of("CORS_ALLOWED_ORIGINS", error.to_string()))?,
         })
     }
 }
@@ -91,11 +90,16 @@ pub(crate) struct LoggingConfiguration {
 }
 
 impl LoggingConfiguration {
-    pub fn from_env() -> anyhow::Result<Self> {
+    pub fn from_env() -> Result<Self, ConfigError> {
         let format = match optional("LOG_FORMAT")?.as_deref() {
             None | Some("json") => LogFormat::Json,
             Some("text") => LogFormat::Text,
-            Some(_) => anyhow::bail!("LOG_FORMAT debe ser json o text"),
+            Some(_) => {
+                return Err(ConfigError::of(
+                    "LOG_FORMAT",
+                    "LOG_FORMAT debe ser json o text",
+                ));
+            }
         };
         Ok(Self {
             format,
@@ -104,71 +108,131 @@ impl LoggingConfiguration {
     }
 }
 
-impl Configuration {
-    pub fn from_env() -> anyhow::Result<Self> {
-        let database_url = required("DATABASE_URL")?;
-        let encoded_key = required("CURSOR_HMAC_KEY")?;
-        let cursor_signer = CursorSigner::from_base64(&encoded_key)?;
-        let auth = AuthConfiguration::from_env()?;
-        let http = HttpConfiguration::from_env()?;
-        Ok(Self {
-            database_url,
-            cursor_signer,
-            auth,
-            http,
-        })
-    }
-}
-
-pub(super) enum AuthConfiguration {
+/// Provider elegido con `AUTH_PROVIDER` y su configuración, validada sin acceder a la red.
+pub(crate) enum AuthConfiguration {
     #[cfg(feature = "auth-aws-gateway")]
     AwsGateway(crate::auth::providers::aws_gateway::AwsGatewayConfig),
-    #[cfg(feature = "auth-better-auth-jwt")]
-    BetterAuth(crate::auth::providers::better_auth::BetterAuthConfig),
+    /// `jwt`, `better-auth-jwt` y `cognito`: el mismo verificador con distinta configuración.
+    #[cfg(feature = "auth-jwt")]
+    Jwt(crate::auth::providers::jwt::JwtConfig),
 }
 
 impl AuthConfiguration {
-    fn from_env() -> anyhow::Result<Self> {
+    /// `lambda`: si el runtime elegido es Lambda (ver [`Runtime::is_lambda`]).
+    pub fn from_env(_lambda: bool) -> Result<Self, ConfigError> {
         match required("AUTH_PROVIDER")?.as_str() {
             "aws-gateway" => {
                 #[cfg(feature = "auth-aws-gateway")]
                 {
-                    Ok(Self::AwsGateway(
-                        crate::auth::providers::aws_gateway::AwsGatewayConfig {
-                            api_id: required("AUTH_AWS_API_ID")?,
-                            account_id: required("AUTH_AWS_ACCOUNT_ID")?,
-                            issuer: required("AUTH_ISSUER")?,
-                        },
-                    ))
+                    // Fuera de Lambda nunca llega el contexto del authorizer, y las cabeceras
+                    // del cliente (incluidas las de Lambda Web Adapter) no son confiables: todas
+                    // las rutas protegidas responderían 401.
+                    crate::error::ensure_config!(
+                        _lambda,
+                        "AUTH_PROVIDER",
+                        "AUTH_PROVIDER=aws-gateway requiere el runtime Lambda: el contexto del \
+                         authorizer solo llega en invocaciones de Lambda"
+                    );
+                    let config = crate::auth::providers::aws_gateway::AwsGatewayConfig::new(
+                        required("AUTH_AWS_API_ID")?,
+                        required("AUTH_AWS_ACCOUNT_ID")?,
+                        required("AUTH_ISSUER")?,
+                    );
+                    config.validate()?;
+                    Ok(Self::AwsGateway(config))
                 }
                 #[cfg(not(feature = "auth-aws-gateway"))]
-                anyhow::bail!("El provider requiere compilar con --features auth-aws-gateway")
+                return Err(ConfigError::of(
+                    "AUTH_PROVIDER",
+                    "El provider requiere compilar con --features auth-aws-gateway",
+                ));
+            }
+            "jwt" => {
+                #[cfg(feature = "auth-jwt")]
+                {
+                    use crate::auth::providers::jwt::{Audience, JwtConfig};
+                    let mut config = JwtConfig::new(
+                        required("AUTH_JWT_ALGORITHM")?.parse()?,
+                        required("AUTH_ISSUER")?,
+                        Audience::Aud(required("AUTH_AUDIENCE")?),
+                        required("AUTH_JWKS_URL")?,
+                    );
+                    if let Some(name) = optional("AUTH_JWT_NAME_CLAIM")? {
+                        config.profile_claims.name = name;
+                    }
+                    if let Some(email) = optional("AUTH_JWT_EMAIL_CLAIM")? {
+                        config.profile_claims.email = email;
+                    }
+                    Self::jwt(config)
+                }
+                #[cfg(not(feature = "auth-jwt"))]
+                return Err(ConfigError::of(
+                    "AUTH_PROVIDER",
+                    "El provider requiere compilar con --features auth-jwt",
+                ));
             }
             "better-auth-jwt" => {
                 #[cfg(feature = "auth-better-auth-jwt")]
                 {
-                    Ok(Self::BetterAuth(
-                        crate::auth::providers::better_auth::BetterAuthConfig {
-                            issuer: required("AUTH_ISSUER")?,
-                            audience: required("AUTH_AUDIENCE")?,
-                            jwks_url: required("AUTH_JWKS_URL")?,
-                            cache_ttl: seconds("AUTH_JWKS_CACHE_SECONDS", 300, 5..=3600)?,
-                            request_timeout: seconds("AUTH_HTTP_TIMEOUT_SECONDS", 5, 1..=60)?,
-                        },
+                    Self::jwt(crate::auth::providers::jwt::JwtConfig::better_auth(
+                        required("AUTH_ISSUER")?,
+                        required("AUTH_AUDIENCE")?,
+                        required("AUTH_JWKS_URL")?,
                     ))
                 }
                 #[cfg(not(feature = "auth-better-auth-jwt"))]
-                anyhow::bail!("El provider requiere compilar con --features auth-better-auth-jwt")
+                return Err(ConfigError::of(
+                    "AUTH_PROVIDER",
+                    "El provider requiere compilar con --features auth-better-auth-jwt",
+                ));
             }
-            _ => anyhow::bail!("AUTH_PROVIDER debe ser aws-gateway o better-auth-jwt"),
+            "cognito" => {
+                #[cfg(feature = "auth-cognito")]
+                {
+                    use crate::auth::providers::jwt::{CognitoTokenUse, JwtConfig};
+                    let token_use = match required("AUTH_COGNITO_TOKEN_USE")?.as_str() {
+                        "access" => CognitoTokenUse::Access,
+                        "id" => CognitoTokenUse::Id,
+                        _ => {
+                            return Err(ConfigError::of(
+                                "AUTH_COGNITO_TOKEN_USE",
+                                "AUTH_COGNITO_TOKEN_USE debe ser access o id",
+                            ));
+                        }
+                    };
+                    Self::jwt(JwtConfig::cognito(
+                        &required("AUTH_COGNITO_USER_POOL_ID")?,
+                        &required("AUTH_COGNITO_CLIENT_ID")?,
+                        token_use,
+                    )?)
+                }
+                #[cfg(not(feature = "auth-cognito"))]
+                return Err(ConfigError::of(
+                    "AUTH_PROVIDER",
+                    "El provider requiere compilar con --features auth-cognito",
+                ));
+            }
+            _ => Err(ConfigError::of(
+                "AUTH_PROVIDER",
+                "AUTH_PROVIDER debe ser better-auth-jwt, cognito, jwt o aws-gateway",
+            )),
         }
+    }
+
+    /// Caché y tiempos comunes, y validación completa antes de cualquier descarga.
+    #[cfg(feature = "auth-jwt")]
+    fn jwt(mut config: crate::auth::providers::jwt::JwtConfig) -> Result<Self, ConfigError> {
+        config.cache_ttl = seconds("AUTH_JWKS_CACHE_SECONDS", 300, 5..=3600)?;
+        config.request_timeout = seconds("AUTH_HTTP_TIMEOUT_SECONDS", 5, 1..=60)?;
+        config.validate()?;
+        Ok(Self::Jwt(config))
     }
 
     pub async fn build<R: crate::auth::UserResolver>(
         &self,
         _resolver: R,
-    ) -> anyhow::Result<crate::auth::AuthService<R::User>> {
-        #[cfg(any(feature = "auth-aws-gateway", feature = "auth-better-auth-jwt"))]
+    ) -> Result<crate::auth::AuthService<R::User>, crate::Error> {
+        #[cfg(any(feature = "auth-aws-gateway", feature = "auth-jwt"))]
         use crate::auth::AuthService;
         match self {
             #[cfg(feature = "auth-aws-gateway")]
@@ -177,67 +241,88 @@ impl AuthConfiguration {
                     crate::auth::providers::aws_gateway::AwsGatewayProvider::new(config.clone())?;
                 Ok(AuthService::new(provider, _resolver))
             }
-            #[cfg(feature = "auth-better-auth-jwt")]
-            Self::BetterAuth(config) => {
+            #[cfg(feature = "auth-jwt")]
+            Self::Jwt(config) => {
                 let provider =
-                    crate::auth::providers::better_auth::BetterAuthProvider::new(config.clone())
-                        .await?;
+                    crate::auth::providers::jwt::JwtProvider::new(config.clone()).await?;
                 Ok(AuthService::new(provider, _resolver))
             }
-            #[cfg(not(any(feature = "auth-aws-gateway", feature = "auth-better-auth-jwt")))]
-            _ => anyhow::bail!("No hay providers de autenticación compilados"),
+            #[cfg(not(any(feature = "auth-aws-gateway", feature = "auth-jwt")))]
+            _ => Err(ConfigError::of(
+                "AUTH_PROVIDER",
+                "No hay providers de autenticación compilados",
+            )
+            .into()),
         }
     }
 }
 
-fn required(name: &str) -> anyhow::Result<String> {
+pub(crate) fn required(name: &'static str) -> Result<String, ConfigError> {
     std::env::var(name)
         .ok()
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("Falta configuración obligatoria: {name}"))
+        .ok_or_else(|| ConfigError::of(name, format!("Falta configuración obligatoria: {name}")))
 }
 
 /// Variable opcional: ausente o vacía equivale a no configurada.
-fn optional(name: &str) -> anyhow::Result<Option<String>> {
+pub(crate) fn optional(name: &'static str) -> Result<Option<String>, ConfigError> {
     match std::env::var(name) {
         Ok(value) if value.is_empty() => Ok(None),
         Ok(value) => Ok(Some(value)),
         Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(_) => anyhow::bail!("Configuración inválida: {name}"),
+        Err(_) => Err(ConfigError::of(
+            name,
+            format!("Configuración inválida: {name}"),
+        )),
     }
 }
 
 /// Duración en segundos enteros dentro de `range`; no incluye el valor recibido en el error.
 pub(crate) fn seconds(
-    name: &str,
+    name: &'static str,
     default: u64,
     range: RangeInclusive<u64>,
-) -> anyhow::Result<Duration> {
+) -> Result<Duration, ConfigError> {
     parse_seconds(name, optional(name)?.as_deref(), default, range)
 }
 
 fn parse_seconds(
-    name: &str,
+    name: &'static str,
     value: Option<&str>,
     default: u64,
     range: RangeInclusive<u64>,
-) -> anyhow::Result<Duration> {
+) -> Result<Duration, ConfigError> {
     let Some(value) = value else {
         return Ok(Duration::from_secs(default));
     };
+    Ok(Duration::from_secs(parse_integer(
+        name, value, range, "segundos",
+    )?))
+}
+
+/// Entero sin signo dentro de `range`; `unit` solo aparece en el mensaje, que no incluye el
+/// valor recibido.
+pub(crate) fn parse_integer(
+    name: &'static str,
+    value: &str,
+    range: RangeInclusive<u64>,
+    unit: &str,
+) -> Result<u64, ConfigError> {
     // `u64::from_str` acepta un `+` inicial; exigir solo dígitos.
-    let seconds = Some(value)
+    Some(value)
         .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|value| value.parse::<u64>().ok())
-        .filter(|seconds| range.contains(seconds))
+        .filter(|number| range.contains(number))
         .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Configuración numérica inválida: {name} (rango {}–{} segundos)",
-                range.start(),
-                range.end()
+            ConfigError::of(
+                name,
+                format!(
+                    "Configuración numérica inválida: {name} (rango {}–{} {unit})",
+                    range.start(),
+                    range.end()
+                ),
             )
-        })?;
-    Ok(Duration::from_secs(seconds))
+        })
 }
 
 #[cfg(test)]

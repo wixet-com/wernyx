@@ -1,18 +1,24 @@
 [package]
 name = "wx-api"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
+# MSRV: subirla es un cambio incompatible. Con `resolver = "3"`, `cargo update` respeta este valor.
+rust-version = "1.89"
 description = "Infraestructura reutilizable para APIs Axum: autenticación, validación, paginación y runtime HTTP/Lambda"
 publish = false
 readme = "README.md"
-include = ["Cargo.toml", "README.md", "docs/**", "src/**", "tests/**", "examples/**"]
+include = ["Cargo.toml", "README.md", "CHANGELOG.md", "docs/**", "src/**", "tests/**", "examples/**"]
 
 [package.metadata.docs.rs]
 all-features = true
 
 [features]
 default = []
-auth-better-auth-jwt = ["dep:jsonwebtoken", "dep:reqwest"]
+# Verificador JWT/JWKS genérico (`AUTH_PROVIDER=jwt`).
+auth-jwt = ["dep:jsonwebtoken", "dep:reqwest"]
+# Presets del verificador: `AUTH_PROVIDER=better-auth-jwt` y `AUTH_PROVIDER=cognito`.
+auth-better-auth-jwt = ["auth-jwt"]
+auth-cognito = ["auth-jwt"]
 runtime-lambda = ["dep:lambda_http"]
 auth-aws-gateway = ["runtime-lambda"]
 otel = ["dep:opentelemetry_sdk", "dep:opentelemetry-otlp"]
@@ -36,6 +42,7 @@ rustls = { version = "0.23", default-features = false, features = ["std", "ring"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11"
+thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tokio-postgres = { version = "0.7.18", features = ["with-uuid-1"] }
 tokio-postgres-rustls = "0.14.0"
@@ -52,3 +59,12 @@ webpki-roots = "1.0"
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["metrics", "testing"] }
 tokio = { version = "1.54.1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
+uuid = { version = "1", features = ["v7"] }
+
+[[example]]
+name = "better_auth"
+required-features = ["auth-better-auth-jwt"]
+
+[[example]]
+name = "cognito"
+required-features = ["auth-cognito"]

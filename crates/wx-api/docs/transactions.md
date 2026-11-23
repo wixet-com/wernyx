@@ -39,7 +39,7 @@ Una transacción no evita por sí sola las carreras de *leer → comprobar → e
 use wx_api::database::{Isolation, transaction};
 
 async fn create_with_tags(&self, owner: Uuid, item: &NewItem) -> anyhow::Result<Uuid> {
-    transaction(&self.pool, Isolation::ReadCommitted, &(owner, item), |tx, (owner, item)| {
+    let id = transaction(&self.pool, Isolation::ReadCommitted, &(owner, item), |tx, (owner, item)| {
         Box::pin(async move {
             let id = queries::items::insert().bind(tx, owner, &item.name).one().await?;
             for tag in &item.tags {
@@ -48,9 +48,12 @@ async fn create_with_tags(&self, owner: Uuid, item: &NewItem) -> anyhow::Result<
             Ok(id)
         })
     })
-    .await
+    .await?;
+    Ok(id)
 }
 ```
+
+`transaction` devuelve [`TransactionError`](crate::database::TransactionError): `RetriesExhausted { attempts, source }` si los conflictos de concurrencia persistieron en todos los intentos, o `Failed(error)` con cualquier otro error. Con `?` se convierte en `anyhow::Error` sin perder la cadena de causas, así que [`violated_constraint`](crate::database::violated_constraint), [`is_unavailable`](crate::database::is_unavailable) y el `503` de la frontera siguen funcionando. Un adaptador que quiera tratar la contención como resultado del dominio (por ejemplo, «inténtalo más tarde» con `Conflict`) hace `match` sobre `RetriesExhausted`; el resto, `?`.
 
 Contrato:
 
@@ -59,8 +62,8 @@ Contrato:
 | El cuerpo devuelve `Ok` | `COMMIT` |
 | El cuerpo devuelve `Err`, incluido un `?` intermedio | `ROLLBACK` explícito y se devuelve el error original |
 | Pánico o cancelación del futuro (por ejemplo, por el límite de tiempo de la petición) | La transacción se deshace antes de que la conexión vuelva a usarse |
-| Fallo de serialización `40001` o deadlock `40P01`, en el cuerpo o en el `COMMIT` | Repite la transacción completa, hasta `MAX_TRANSACTION_ATTEMPTS` (3) intentos, con una espera breve; cada reintento se registra como `WARN` |
-| Cualquier otro error | Sin reintento |
+| Fallo de serialización `40001` o deadlock `40P01`, en el cuerpo o en el `COMMIT` | Repite la transacción completa, hasta `MAX_TRANSACTION_ATTEMPTS` (3) intentos, con una espera breve; cada reintento se registra como `WARN`. Si el último falla: `TransactionError::RetriesExhausted` |
+| Cualquier otro error | Sin reintento: `TransactionError::Failed` |
 
 Reglas de uso:
 

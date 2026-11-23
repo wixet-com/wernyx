@@ -1,9 +1,12 @@
-use axum::{Router, routing::get};
 use utoipa::OpenApi;
 use uuid::Uuid;
 use wx_api::auth::{AuthIdentity, AuthenticatedUser, CurrentUser, UserResolver};
+use wx_api::axum::{Router, routing::get};
 use wx_api::http::{ApiErrorResponse, BearerAuth};
-use wx_api::{Application, Resources};
+use wx_api::{
+    Application,
+    components::{Auth, Components, Resources},
+};
 
 #[derive(Clone)]
 struct LocalUser {
@@ -54,16 +57,18 @@ async fn me(CurrentUser(user): CurrentUser<LocalUser>) -> String {
 #[openapi(paths(me), modifiers(&BearerAuth))]
 struct ExampleApi;
 
-async fn build_app(resources: Resources) -> anyhow::Result<Application<LocalUser>> {
+/// Solo autenticación: sin `DATABASE_URL` ni `CURSOR_HMAC_KEY`.
+async fn build_app(resources: Resources<(), (), Auth>) -> anyhow::Result<Application> {
     let auth = resources.auth_service(LocalResolver).await?;
-    // `/health`, `/health/ready` y `/openapi.json` los añade wx-api.
-    let router = Router::new().route("/me", get(me));
+    // `/health`, `/health/ready` y `/openapi.json` los añade wx-api. `CurrentUser` toma la
+    // autenticación del estado: sin `.with_state(auth)` no compilaría.
+    let router = Router::new().route("/me", get(me)).with_state(auth);
     let openapi = ExampleApi::openapi();
 
-    Ok(Application::new(router, openapi, auth))
+    Ok(Application::new(router, openapi))
 }
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    wx_api::run(build_app).await
+async fn main() -> Result<(), wx_api::Error> {
+    wx_api::run(Components::new().auth(), build_app).await
 }

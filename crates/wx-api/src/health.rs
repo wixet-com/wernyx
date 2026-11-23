@@ -2,7 +2,8 @@
 //!
 //! - `GET /health`: liveness. Responde mientras el proceso atiende peticiones; no consulta
 //!   dependencias, para que una caída de PostgreSQL no provoque reinicios en cascada.
-//! - `GET /health/ready`: readiness. Comprueba PostgreSQL con un límite corto.
+//! - `GET /health/ready`: readiness. Comprueba PostgreSQL con un límite corto si se declaró
+//!   [`crate::components::Database`]; sin dependencias, responde `200`.
 //!
 //! Son públicos, quedan fuera de OpenAPI y no generan trazas por petición para no llenar
 //! los logs con sondas periódicas.
@@ -24,7 +25,7 @@ pub(crate) fn liveness_router() -> Router {
     Router::new().route("/health", get(liveness))
 }
 
-pub(crate) fn readiness_router(pool: Pool) -> Router {
+pub(crate) fn readiness_router(pool: Option<Pool>) -> Router {
     Router::new()
         .route("/health/ready", get(readiness))
         .with_state(pool)
@@ -34,12 +35,15 @@ async fn liveness() -> Json<HealthStatus> {
     Json(HealthStatus { status: "ok" })
 }
 
-async fn readiness(State(pool): State<Pool>) -> (StatusCode, Json<HealthStatus>) {
+async fn readiness(State(pool): State<Option<Pool>>) -> (StatusCode, Json<HealthStatus>) {
+    let Some(pool) = pool else {
+        return (StatusCode::OK, Json(HealthStatus { status: "ok" }));
+    };
     match tokio::time::timeout(READINESS_TIMEOUT, crate::database::check_connection(&pool)).await {
         Ok(Ok(())) => (StatusCode::OK, Json(HealthStatus { status: "ok" })),
         Ok(Err(error)) => {
             tracing::warn!(
-                error = format!("{error:#}"),
+                error = crate::error::describe_chain(&error),
                 "Readiness: PostgreSQL no disponible"
             );
             unavailable()

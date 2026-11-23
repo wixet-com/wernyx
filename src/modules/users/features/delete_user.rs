@@ -1,4 +1,4 @@
-use axum::{
+use wx_api::axum::{
     extract::{Path, State},
     http::StatusCode,
 };

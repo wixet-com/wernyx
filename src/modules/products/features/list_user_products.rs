@@ -1,4 +1,4 @@
-use axum::{
+use wx_api::axum::{
     Json,
     extract::{Path, State},
 };

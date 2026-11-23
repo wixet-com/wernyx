@@ -1,7 +1,7 @@
-use axum::{Json, extract::State};
 use serde::Deserialize;
 use utoipa::IntoParams;
 use validator::Validate;
+use wx_api::axum::{Json, extract::State};
 
 use super::super::{
     application::{ListProductsInput, UseCases},

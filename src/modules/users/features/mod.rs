@@ -9,14 +9,14 @@ pub mod me;
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use axum::{
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+    use uuid::Uuid;
+    use wx_api::axum::{
         body::{Body, to_bytes},
         http::{Method, Request, StatusCode},
         response::Response,
     };
-    use serde_json::{Value, json};
-    use tower::ServiceExt;
-    use uuid::Uuid;
 
     const USER_ID: Uuid = Uuid::from_u128(0x019535d9_3df7_79fb_b466_fa907fa17f9e);
     const USER_PATH: &str = "/users/019535d9-3df7-79fb-b466-fa907fa17f9e";
@@ -111,6 +111,7 @@ mod tests {
         let (app, _) = router::router(
             repository.clone(),
             wx_api::pagination::CursorSigner::from_key([7; 32]),
+            wx_api::auth::testing::anonymous(),
         );
         let mut request = Request::builder().method(method).uri(uri);
         let body = match body {
@@ -126,46 +127,24 @@ mod tests {
     /// Router con autenticación simulada: `authenticated` decide si hay identidad.
     async fn send_as(repository: &FakeRepository, authenticated: bool, method: Method) -> Response {
         use crate::modules::users::domain::model::AppUser;
-        use wx_api::{
-            auth::{AuthIdentity, AuthService, AuthenticationProvider, UserResolver},
-            http::ApiError,
+        use wx_api::auth::testing;
+
+        let auth = if authenticated {
+            testing::authenticated(AppUser {
+                id: USER_ID,
+                email: "ana@example.test".into(),
+                first_name: "Ana".into(),
+                last_name: "".into(),
+            })
+        } else {
+            testing::anonymous()
         };
-
-        struct Provider(bool);
-        impl AuthenticationProvider for Provider {
-            async fn authenticate(
-                &self,
-                _: &axum::http::request::Parts,
-            ) -> Result<Option<AuthIdentity>, ApiError> {
-                Ok(self.0.then(|| AuthIdentity {
-                    issuer: "https://auth.example.test".into(),
-                    subject: "ana".into(),
-                    profile: None,
-                }))
-            }
-        }
-        struct Resolver;
-        impl UserResolver for Resolver {
-            type User = AppUser;
-            async fn resolve(&self, _: &AuthIdentity) -> anyhow::Result<Option<AppUser>> {
-                Ok(Some(AppUser {
-                    id: USER_ID,
-                    email: "ana@example.test".into(),
-                    first_name: "Ana".into(),
-                    last_name: "".into(),
-                }))
-            }
-        }
-
         let (app, _) = router::router(
             repository.clone(),
             wx_api::pagination::CursorSigner::from_key([7; 32]),
+            auth,
         );
-        app.layer(axum::Extension(AuthService::new(
-            Provider(authenticated),
-            Resolver,
-        )))
-        .oneshot(
+        app.oneshot(
             Request::builder()
                 .method(method)
                 .uri("/me")
@@ -490,6 +469,7 @@ mod tests {
         let (other_app, _) = router::router(
             repository.clone(),
             wx_api::pagination::CursorSigner::from_key([8; 32]),
+            wx_api::auth::testing::anonymous(),
         );
         let response = other_app
             .oneshot(
@@ -611,6 +591,7 @@ mod tests {
         let (app, _) = router::router(
             repository.clone(),
             wx_api::pagination::CursorSigner::from_key([7; 32]),
+            wx_api::auth::testing::anonymous(),
         );
         let malformed = Request::builder()
             .method(Method::POST)

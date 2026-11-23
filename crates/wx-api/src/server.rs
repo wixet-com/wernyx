@@ -1,35 +1,57 @@
-//! Servidor HTTP con parada ordenada (solo sin `runtime-lambda`).
+//! Servidor HTTP con parada ordenada (runtime `http`, ver [`crate::runtime`]).
 
 use std::{future::IntoFuture, time::Duration};
 
 use axum::Router;
 
+use crate::error::ConfigError;
+
+const DEFAULT_PORT: u16 = 3000;
 const DEFAULT_SHUTDOWN_TIMEOUT_SECONDS: u64 = 30;
 
-pub fn port_from_env() -> anyhow::Result<u16> {
-    match std::env::var("PORT") {
-        Ok(value) => parse_port(Some(&value)),
-        Err(std::env::VarError::NotPresent) => parse_port(None),
-        Err(_) => anyhow::bail!("PORT debe ser un entero entre 1 y 65535"),
+/// Configuración del listener, leída solo cuando el runtime es HTTP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Settings {
+    port: u16,
+    /// Plazo máximo para terminar las peticiones en curso tras SIGTERM o Ctrl+C.
+    shutdown_timeout: Duration,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            port: DEFAULT_PORT,
+            shutdown_timeout: Duration::from_secs(DEFAULT_SHUTDOWN_TIMEOUT_SECONDS),
+        }
     }
 }
 
-/// Plazo máximo para terminar las peticiones en curso tras SIGTERM o Ctrl+C.
-pub fn shutdown_timeout_from_env() -> anyhow::Result<Duration> {
-    crate::configuration::seconds(
-        "SHUTDOWN_TIMEOUT_SECONDS",
-        DEFAULT_SHUTDOWN_TIMEOUT_SECONDS,
-        1..=300,
-    )
+impl Settings {
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let port = match std::env::var("PORT") {
+            Ok(value) => parse_port(Some(&value))?,
+            Err(std::env::VarError::NotPresent) => parse_port(None)?,
+            Err(_) => return Err(invalid_port()),
+        };
+        let shutdown_timeout = crate::configuration::seconds(
+            "SHUTDOWN_TIMEOUT_SECONDS",
+            DEFAULT_SHUTDOWN_TIMEOUT_SECONDS,
+            1..=300,
+        )?;
+        Ok(Self {
+            port,
+            shutdown_timeout,
+        })
+    }
 }
 
 /// Sirve `router` hasta recibir SIGTERM o Ctrl+C y después deja de aceptar conexiones,
 /// espera las peticiones en curso durante `shutdown_timeout` y cierra el resto.
-pub(crate) async fn serve(
-    router: Router,
-    port: u16,
-    shutdown_timeout: Duration,
-) -> anyhow::Result<()> {
+pub(crate) async fn serve(router: Router, settings: Settings) -> anyhow::Result<()> {
+    let Settings {
+        port,
+        shutdown_timeout,
+    } = settings;
     // Instalar los manejadores antes de aceptar tráfico: una señal temprana no se pierde.
     let signal = shutdown_signal()?;
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port)).await?;
@@ -82,19 +104,21 @@ fn shutdown_signal() -> anyhow::Result<impl std::future::Future<Output = ()>> {
     })
 }
 
-fn parse_port(value: Option<&str>) -> anyhow::Result<u16> {
+fn parse_port(value: Option<&str>) -> Result<u16, ConfigError> {
     let Some(value) = value else {
-        return Ok(3000);
+        return Ok(DEFAULT_PORT);
     };
-    anyhow::ensure!(
-        !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()),
-        "PORT debe ser un entero entre 1 y 65535"
-    );
-    let port: u16 = value
-        .parse()
-        .map_err(|_| anyhow::anyhow!("PORT debe ser un entero entre 1 y 65535"))?;
-    anyhow::ensure!(port != 0, "PORT debe ser un entero entre 1 y 65535");
-    Ok(port)
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(invalid_port());
+    }
+    match value.parse::<u16>() {
+        Ok(port) if port != 0 => Ok(port),
+        _ => Err(invalid_port()),
+    }
+}
+
+fn invalid_port() -> ConfigError {
+    ConfigError::of("PORT", "PORT debe ser un entero entre 1 y 65535")
 }
 
 #[cfg(test)]

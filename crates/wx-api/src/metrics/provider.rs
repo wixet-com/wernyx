@@ -7,6 +7,8 @@ use opentelemetry::KeyValue;
 use opentelemetry_otlp::MetricExporter;
 use opentelemetry_sdk::{Resource, metrics::SdkMeterProvider};
 
+use crate::error::{ConfigError, ensure_config};
+
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Espera máxima del envío al terminar una invocación de Lambda. Con un collector local tarda
@@ -28,13 +30,14 @@ enum Exporter {
 
 impl Exporter {
     /// Selección única: un valor desconocido o una lista detienen el arranque, sin alternativa.
-    fn parse(value: &str) -> anyhow::Result<Self> {
+    fn parse(value: &str) -> Result<Self, ConfigError> {
         match value.trim().to_ascii_lowercase().as_str() {
             "" | "otlp" => Ok(Self::Otlp),
             "emf" => Ok(Self::Emf),
-            _ => anyhow::bail!(
-                "OTEL_METRICS_EXPORTER debe ser otlp o emf; para no exportar, usar OTEL_SDK_DISABLED=true"
-            ),
+            _ => Err(ConfigError::of(
+                "OTEL_METRICS_EXPORTER",
+                "OTEL_METRICS_EXPORTER debe ser otlp o emf; para no exportar, usar OTEL_SDK_DISABLED=true",
+            )),
         }
     }
 
@@ -54,7 +57,7 @@ impl Exporter {
 /// leen de las variables estándar `OTEL_EXPORTER_OTLP_*`; EMF usa siempre temporalidad delta.
 /// El intervalo sale de `OTEL_METRIC_EXPORT_INTERVAL`. En Lambda, además, se exporta al
 /// terminar cada invocación (ver [`MetricsProvider::flusher`]).
-pub(crate) fn init() -> anyhow::Result<Option<MetricsProvider>> {
+pub(crate) fn init(lambda: bool) -> Result<Option<MetricsProvider>, ConfigError> {
     let disabled = std::env::var("OTEL_SDK_DISABLED").unwrap_or_default();
     match disabled.trim().to_ascii_lowercase().as_str() {
         "true" => {
@@ -62,28 +65,35 @@ pub(crate) fn init() -> anyhow::Result<Option<MetricsProvider>> {
             return Ok(None);
         }
         "" | "false" => {}
-        _ => anyhow::bail!("OTEL_SDK_DISABLED debe ser true o false"),
+        _ => {
+            return Err(ConfigError::of(
+                "OTEL_SDK_DISABLED",
+                "OTEL_SDK_DISABLED debe ser true o false",
+            ));
+        }
     }
     let service = std::env::var("OTEL_SERVICE_NAME").unwrap_or_default();
-    anyhow::ensure!(
+    ensure_config!(
         !service.trim().is_empty(),
+        "OTEL_SERVICE_NAME",
         "Falta OTEL_SERVICE_NAME, necesaria con la feature otel"
     );
     let service = service.trim();
     let exporter = Exporter::parse(&std::env::var("OTEL_METRICS_EXPORTER").unwrap_or_default())?;
-    let builder = SdkMeterProvider::builder().with_resource(resource());
+    let builder = SdkMeterProvider::builder().with_resource(resource(lambda));
     let provider = match exporter {
         Exporter::Otlp => {
             // Las cabeceras pueden contener claves del backend: no se registran ni el destino
             // ni el error detallado del exportador.
             let otlp = MetricExporter::builder().with_http().build().map_err(|_| {
-                anyhow::anyhow!("Configuración OTLP inválida en OTEL_EXPORTER_OTLP_*")
+                ConfigError::new("Configuración OTLP inválida en OTEL_EXPORTER_OTLP_*")
             })?;
             builder.with_periodic_exporter(otlp).build()
         }
         Exporter::Emf => {
-            anyhow::ensure!(
+            ensure_config!(
                 super::emf::printable_ascii(service, 255),
+                "OTEL_SERVICE_NAME",
                 "Con OTEL_METRICS_EXPORTER=emf, OTEL_SERVICE_NAME es el namespace de CloudWatch: \
                  hasta 255 caracteres ASCII imprimibles"
             );
@@ -103,9 +113,9 @@ pub(crate) fn init() -> anyhow::Result<Option<MetricsProvider>> {
 
 /// Recurso del proceso: lo declarado en `OTEL_SERVICE_NAME` y `OTEL_RESOURCE_ATTRIBUTES`, más
 /// los atributos de [`default_attributes`] que no se hayan declarado.
-fn resource() -> Resource {
+fn resource(lambda: bool) -> Resource {
     let declared = Resource::builder().build();
-    let missing: Vec<_> = default_attributes(|name| std::env::var(name).ok())
+    let missing: Vec<_> = default_attributes(lambda, |name| std::env::var(name).ok())
         .into_iter()
         .filter(|attribute| declared.get(&attribute.key).is_none())
         .collect();
@@ -116,12 +126,12 @@ fn resource() -> Resource {
 ///
 /// Cada contenedor o entorno de Lambda acumula sus propios contadores: sin un identificador,
 /// varios procesos escribirían en la misma serie y el backend vería saltos y reinicios.
-fn default_attributes(env: impl Fn(&str) -> Option<String>) -> Vec<KeyValue> {
+fn default_attributes(lambda: bool, env: impl Fn(&str) -> Option<String>) -> Vec<KeyValue> {
     let mut attributes = vec![KeyValue::new(
         "service.instance.id",
         uuid::Uuid::new_v4().to_string(),
     )];
-    if cfg!(feature = "runtime-lambda") {
+    if lambda {
         attributes.extend(lambda_attributes(env));
     }
     attributes
@@ -217,8 +227,8 @@ mod tests {
 
     #[test]
     fn every_process_gets_its_own_instance_id() {
-        let first = default_attributes(|_| None);
-        let second = default_attributes(|_| None);
+        let first = default_attributes(false, |_| None);
+        let second = default_attributes(false, |_| None);
         let id = value(&first, "service.instance.id").unwrap();
         assert!(uuid::Uuid::parse_str(&id).is_ok());
         assert_ne!(Some(id), value(&second, "service.instance.id"));

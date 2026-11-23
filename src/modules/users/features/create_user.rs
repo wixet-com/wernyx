@@ -1,7 +1,7 @@
-use axum::{extract::State, http::StatusCode};
 use serde::Deserialize;
 use utoipa::ToSchema;
 use validator::Validate;
+use wx_api::axum::{extract::State, http::StatusCode};
 
 use super::super::{
     application::UseCases,

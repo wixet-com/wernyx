@@ -1,4 +1,4 @@
-use axum::{extract::State, http::StatusCode};
+use wx_api::axum::{extract::State, http::StatusCode};
 
 use super::super::{
     application::UseCases,

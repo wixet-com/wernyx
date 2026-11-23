@@ -2,16 +2,16 @@
 //! TEST_DATABASE_URL=postgres://... cargo test postgres_products -- --ignored
 
 use anyhow::{Context, ensure};
-use axum::{
-    Extension, Router,
-    body::{Body, to_bytes},
-    http::{Method, Request, StatusCode},
-};
 use deadpool_postgres::{Manager, Pool};
 use serde_json::{Value, json};
 use tokio_postgres::NoTls;
 use tower::ServiceExt;
 use uuid::Uuid;
+use wx_api::axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Method, Request, StatusCode},
+};
 
 use super::{products, users};
 use wx_api::{
@@ -27,7 +27,7 @@ struct Identity(Option<AuthIdentity>);
 impl AuthenticationProvider for Identity {
     async fn authenticate(
         &self,
-        _: &axum::http::request::Parts,
+        _: &wx_api::axum::http::request::Parts,
     ) -> Result<Option<AuthIdentity>, ApiError> {
         Ok(self.0.clone())
     }
@@ -37,25 +37,25 @@ fn app(pool: &Pool, subject: Option<&str>) -> Router {
     let metrics = users::infrastructure::UserMetrics::new(&wx_api::metrics::meter("users"));
     let user_repository = users::infrastructure::PostgresUserRepository::new(pool.clone(), metrics);
     let signer = CursorSigner::from_key([21; 32]);
-    let (user_router, mut openapi) = users::router::router(user_repository.clone(), signer.clone());
+    let auth =
+        AuthService::new(
+            Identity(subject.map(|subject| {
+                AuthIdentity::new("https://auth.example.test", subject, None).unwrap()
+            })),
+            user_repository.clone(),
+        );
+    let (user_router, mut openapi) =
+        users::router::router(user_repository, signer.clone(), auth.clone());
     let (product_router, product_api) = products::router::router(
         products::infrastructure::PostgresProductRepository::new(pool.clone()),
         signer,
+        auth,
     );
     openapi.merge(product_api);
     // El documento combinado conserva los módulos y la seguridad del nuevo listado.
     assert!(openapi.paths.paths.contains_key("/users"));
     assert!(openapi.paths.paths.contains_key("/products"));
-    user_router
-        .merge(product_router)
-        .layer(Extension(AuthService::new(
-            Identity(subject.map(|subject| AuthIdentity {
-                issuer: "https://auth.example.test".into(),
-                subject: subject.into(),
-                profile: None,
-            })),
-            user_repository,
-        )))
+    user_router.merge(product_router)
 }
 
 async fn send(

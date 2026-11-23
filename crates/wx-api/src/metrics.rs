@@ -38,14 +38,6 @@ const DURATION_BOUNDARIES: [f64; 14] = [
     0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0,
 ];
 
-/// Métricas de estado del proceso: peticiones en curso y estado del pool.
-///
-/// En Lambda no se registran. El envío ocurre después de responder, cuando las peticiones en
-/// curso valen siempre 0, y el pool de cada entorno de vida corta dice poco. Solo añadirían
-/// líneas de log y métricas facturadas en cada invocación. Las métricas de negocio y la
-/// duración HTTP se registran igual en ambos runtimes.
-const STATE_METRICS: bool = !cfg!(feature = "runtime-lambda");
-
 /// `Meter` del proveedor global para métricas propias de la aplicación.
 ///
 /// Debe obtenerse dentro de `build_app` o después: [`crate::run`] instala el proveedor
@@ -58,12 +50,12 @@ pub fn meter(name: &'static str) -> Meter {
 #[derive(Clone)]
 pub(crate) struct HttpMetrics {
     duration: Histogram<f64>,
-    /// `None` en Lambda (ver [`STATE_METRICS`]).
+    /// `None` sin métricas de estado, como en Lambda (ver `Runtime::state_metrics`).
     active: Option<UpDownCounter<i64>>,
 }
 
 impl HttpMetrics {
-    pub fn new(meter: &Meter) -> Self {
+    pub fn new(meter: &Meter, state_metrics: bool) -> Self {
         Self {
             duration: meter
                 .f64_histogram("http.server.request.duration")
@@ -71,7 +63,7 @@ impl HttpMetrics {
                 .with_description("Duración de las peticiones HTTP atendidas")
                 .with_boundaries(DURATION_BOUNDARIES.to_vec())
                 .build(),
-            active: STATE_METRICS.then(|| {
+            active: state_metrics.then(|| {
                 meter
                     .i64_up_down_counter("http.server.active_requests")
                     .with_unit("{request}")
@@ -155,11 +147,8 @@ pub(crate) async fn record_http(
 }
 
 /// Registra el estado del pool como instrumentos observables, leídos en cada exportación.
-/// En Lambda no registra nada (ver [`STATE_METRICS`]).
+/// [`crate::run`] no lo llama en Lambda (ver `Runtime::state_metrics`).
 pub(crate) fn register_pool_metrics(meter: &Meter, pool: &Pool) {
-    if !STATE_METRICS {
-        return;
-    }
     const POOL_NAME: &str = "postgres";
     let name = || KeyValue::new("db.client.connection.pool.name", POOL_NAME);
 
@@ -324,7 +313,11 @@ mod tests {
     use crate::{configuration::HttpConfiguration, observability::apply_layers};
 
     fn app(metrics: &TestMetrics) -> Router {
-        let router = Router::new()
+        apply_layers(routes(), &HttpConfiguration::default(), &metrics.meter())
+    }
+
+    fn routes() -> Router {
+        Router::new()
             .route("/items/{id}", get(|| async { "ok" }))
             .route(
                 "/boom",
@@ -333,8 +326,7 @@ mod tests {
                     #[allow(unreachable_code)]
                     ""
                 }),
-            );
-        apply_layers(router, &HttpConfiguration::default(), &metrics.meter())
+            )
     }
 
     async fn status(app: &Router, method: &str, uri: &str) -> StatusCode {
@@ -410,15 +402,11 @@ mod tests {
             );
         }
 
-        #[cfg(not(feature = "runtime-lambda"))]
-        {
-            let active = metrics.points("http.server.active_requests");
-            assert!(!active.is_empty());
-            assert!(active.iter().all(|(_, value)| *value == 0.0));
-        }
+        let active = metrics.points("http.server.active_requests");
+        assert!(!active.is_empty());
+        assert!(active.iter().all(|(_, value)| *value == 0.0));
     }
 
-    #[cfg(not(feature = "runtime-lambda"))]
     #[tokio::test]
     async fn active_requests_are_released_when_the_request_is_cancelled() {
         let metrics = TestMetrics::new();
@@ -445,29 +433,23 @@ mod tests {
             .unwrap()
     }
 
-    #[cfg(feature = "runtime-lambda")]
     #[tokio::test]
-    async fn lambda_omits_state_metrics() {
+    async fn without_state_metrics_only_the_duration_is_recorded() {
         let metrics = TestMetrics::new();
-        super::register_pool_metrics(&metrics.meter(), &test_pool());
-        let app = app(&metrics);
+        let config = HttpConfiguration {
+            state_metrics: false,
+            ..HttpConfiguration::default()
+        };
+        let app = apply_layers(routes(), &config, &metrics.meter());
         assert_eq!(status(&app, "GET", "/items/1").await, StatusCode::OK);
 
         assert!(!metrics.points("http.server.request.duration").is_empty());
-        for name in [
-            "http.server.active_requests",
-            "db.client.connection.count",
-            "db.client.connection.max",
-            "db.client.connection.pending_requests",
-        ] {
-            assert!(
-                metrics.points(name).is_empty(),
-                "{name} no debe registrarse en Lambda"
-            );
-        }
+        assert!(
+            metrics.points("http.server.active_requests").is_empty(),
+            "las peticiones en curso no deben registrarse sin métricas de estado"
+        );
     }
 
-    #[cfg(not(feature = "runtime-lambda"))]
     #[tokio::test]
     async fn pool_metrics_report_configured_size() {
         let metrics = TestMetrics::new();

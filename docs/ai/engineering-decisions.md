@@ -13,10 +13,11 @@ Las guías se empaquetan con la biblioteca y aparecen en `wx_api::guides` al gen
 
 ## Paquetes y composición
 
-- `crates/wx-api/`: core reutilizable, sin dependencia de los módulos ni del SQL de esta aplicación. Las features del binario reenvían las de la biblioteca.
+- `crates/wx-api/`: core reutilizable, sin dependencia de los módulos ni del SQL de esta aplicación. Las features del binario reenvían las de la biblioteca. Reexporta los crates de su API pública: la aplicación usa `wx_api::axum` sin dependencia directa, y `tests/architecture.rs` exige una sola versión de cada crate reexportado en `Cargo.lock`.
 - `crates/database/`: crate generado por Cornucopia; no editar manualmente.
-- `src/bootstrap/mod.rs`: `build_app(Resources)` crea los repositorios concretos de usuarios/productos, aporta el resolver de usuarios locales y combina routers/OpenAPI.
-- `src/main.rs`: llama a `wx_api::run(bootstrap::build_app)`.
+- `src/bootstrap/mod.rs`: `build_app(AppResources)` (`Resources<Database, Cursors, Auth>`) crea los repositorios concretos de usuarios/productos, aporta el resolver de usuarios locales pasa `AuthService` a cada router y combina routers/OpenAPI.
+- `src/main.rs`: llama a `wx_api::run(Components::new().database().cursors().auth(), bootstrap::build_app)`; declarar ahí un componente es la única forma de recibirlo en `build_app`. `run` lee del entorno la configuración de lo declarado (lista en el comentario de `main` y en el README, «De dónde sale la configuración»). Si un valor tuviera que venir de un gestor de secretos, se cambia la declaración por `database_with(DatabaseConfig)` o `cursors_with(CursorSigner)`, sin cambiar `build_app` ni usar `set_var`.
+- Puntos de extensión del core: configuración desde código (`database_with`, `cursors_with`), pool configurable (`DATABASE_POOL_MAX_SIZE`, `DATABASE_POOL_TIMEOUT_SECONDS`; 2 conexiones por defecto en Lambda) y capas de `tracing` (`Components::tracing_layer`). No hay registro de plugins ni ganchos alrededor de las capas HTTP del core: CORS, identificador de petición, captura de pánicos y límite de tiempo quedan en un orden fijo. Los mensajes de error siguen fijos en español; el contrato es `code` (decisión en `wx_api::guides::errors`).
 - `sql/schema/schema.sql`: estado deseado del esquema, aplicado con pg-schema-diff; no hay migraciones. `sql/queries/`: consultas de Cornucopia. Ver [Esquema de base de datos](database-schema.md).
 
 La extracción es real: el core se compila y prueba con `cargo check -p wx-api --no-default-features` y `cargo test -p wx-api --all-features`, sin necesitar compilar los módulos del binario. No hay biblioteca publicada en un registro.
@@ -40,9 +41,12 @@ No modificar el runtime genérico para registrar otra entidad. Si un archivo de 
 - La entrada se normaliza y valida en HTTP; las conversiones al caso de uso solo mueven datos. Los casos de uso aplican autorización, y SQL mantiene el aislamiento y la integridad de forma atómica.
 - Crear, listar y borrar productos exige usuario hidratado; el propietario nunca proviene del cliente. La relación usa `ON DELETE RESTRICT`; su violación desde `DELETE /users/{id}` se traduce a `409 user_has_products` mediante `wx_api::database::violated_constraint` sobre la restricción nombrada `products_user_id_fkey` (referencia de conflictos de `wx_api::guides::errors`).
 - Atomicidad según la [guía de transacciones de wx-api](../../crates/wx-api/docs/transactions.md). La baja de cuenta (`DELETE /me`) pertenece a `users`: su consulta `delete_account` borra productos y usuario en una sola sentencia con CTE, sin transacción explícita. Ninguna operación de esta aplicación necesita todavía `database::transaction`.
+- Errores: `wx-api` define con `thiserror` los que origina (`wx_api::Error` al arrancar, `ConfigError`, `TransactionError`) y transporta como `anyhow::Error` los técnicos de la aplicación, cuyos tipos no conoce: los repositorios solo los propagan y la frontera responde `500`, o `503 service_unavailable` si PostgreSQL no está disponible. Los resultados que el cliente distingue se modelan como enums del dominio, no como errores. Los logs omiten `DETAIL`/`HINT` de PostgreSQL. Ver [errores de wx-api](../../crates/wx-api/docs/errors.md).
 - Los CRUD públicos de usuarios son ejemplos, no una política de gestión de cuentas lista para producción. El resolver puede aprovisionar perfiles verificados sin vincular por email; consultar la nota local de autenticación.
 
 ## Comprobaciones
+
+El `justfile` agrupa las comprobaciones: `just check` (formato, clippy y pruebas), `just features` (cada combinación de features), `just test-postgres` (pruebas ignoradas contra un PostgreSQL 18 desechable en Docker) y `just release-check` antes de etiquetar una versión de `wx-api` (ver «Versionado» en `crates/wx-api/README.md`). Equivalen a:
 
 ```sh
 cargo fmt --all -- --check

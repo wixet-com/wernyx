@@ -1,12 +1,16 @@
 use deadpool_postgres::{Manager, Pool};
 use rustls::{ClientConfig, RootCertStore, crypto::ring::default_provider};
-use std::sync::Arc;
+use std::{fmt, ops::RangeInclusive, sync::Arc, time::Duration};
 use tokio_postgres::{Config, NoTls, config::SslMode};
 use tokio_postgres_rustls::MakeRustlsConnect;
 use url::Url;
 
 mod transaction;
-pub use transaction::{Isolation, MAX_TRANSACTION_ATTEMPTS, TransactionFuture, transaction};
+pub use transaction::{
+    Isolation, MAX_TRANSACTION_ATTEMPTS, TransactionError, TransactionFuture, transaction,
+};
+
+use crate::error::{ConfigError, ensure_config};
 
 /// Patrón `ILIKE` para un filtro «contiene» literal: `%`, `_` y `\` del valor dejan de
 /// ser comodines. `None` devuelve `%`, que coincide con todo (filtro ausente).
@@ -61,7 +65,147 @@ pub fn violated_constraint(error: &tokio_postgres::Error) -> Option<&str> {
     if integrity { error.constraint() } else { None }
 }
 
-pub fn create_pool(database_url: &str) -> anyhow::Result<Pool> {
+/// Conexiones del pool por defecto con el servidor HTTP.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 20;
+/// Conexiones del pool por defecto con el runtime Lambda: cada instancia atiende una invocación
+/// a la vez, y la segunda deja margen para una consulta concurrente dentro del mismo handler.
+pub const DEFAULT_LAMBDA_MAX_CONNECTIONS: usize = 2;
+/// Espera máxima por una conexión libre por defecto.
+pub const DEFAULT_POOL_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CONNECTIONS: RangeInclusive<usize> = 1..=500;
+const POOL_TIMEOUT_SECONDS: RangeInclusive<u64> = 1..=60;
+
+/// Configuración del pool de PostgreSQL para declararla desde código con
+/// [`Components::database_with`](crate::Components::database_with), por ejemplo con una URL
+/// obtenida de un gestor de secretos.
+///
+/// Los valores no indicados toman los predeterminados de la biblioteca, nunca variables de
+/// entorno: [`DEFAULT_MAX_CONNECTIONS`] (o [`DEFAULT_LAMBDA_MAX_CONNECTIONS`] en Lambda) y
+/// [`DEFAULT_POOL_TIMEOUT`]. Se valida al arrancar, con las mismas reglas que `DATABASE_URL`,
+/// `DATABASE_POOL_MAX_SIZE` y `DATABASE_POOL_TIMEOUT_SECONDS`. `Debug` no muestra la URL.
+///
+/// ```
+/// use std::time::Duration;
+/// use wx_api::database::DatabaseConfig;
+///
+/// let config = DatabaseConfig::new("postgres://api@db.internal/app?sslmode=require")
+///     .max_connections(5)
+///     .pool_timeout(Duration::from_secs(2));
+/// ```
+#[derive(Clone)]
+pub struct DatabaseConfig {
+    url: String,
+    max_connections: Option<usize>,
+    pool_timeout: Option<Duration>,
+}
+
+impl fmt::Debug for DatabaseConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DatabaseConfig")
+            .field("url", &"[REDACTED]")
+            .field("max_connections", &self.max_connections)
+            .field("pool_timeout", &self.pool_timeout)
+            .finish()
+    }
+}
+
+impl DatabaseConfig {
+    /// URL `postgres://` o `postgresql://`; TLS según `sslmode`, como `DATABASE_URL`.
+    pub fn new(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            max_connections: None,
+            pool_timeout: None,
+        }
+    }
+
+    /// Conexiones máximas del pool (1–500).
+    pub fn max_connections(mut self, connections: usize) -> Self {
+        self.max_connections = Some(connections);
+        self
+    }
+
+    /// Espera máxima por una conexión libre antes de fallar (1–60 s, en segundos enteros).
+    pub fn pool_timeout(mut self, timeout: Duration) -> Self {
+        self.pool_timeout = Some(timeout);
+        self
+    }
+
+    /// `DATABASE_URL`, `DATABASE_POOL_MAX_SIZE` y `DATABASE_POOL_TIMEOUT_SECONDS`.
+    pub(crate) fn from_env() -> Result<Self, ConfigError> {
+        Self::from_values(
+            crate::configuration::required("DATABASE_URL")?,
+            crate::configuration::optional("DATABASE_POOL_MAX_SIZE")?.as_deref(),
+            crate::configuration::optional("DATABASE_POOL_TIMEOUT_SECONDS")?.as_deref(),
+        )
+    }
+
+    fn from_values(
+        url: String,
+        max_connections: Option<&str>,
+        pool_timeout: Option<&str>,
+    ) -> Result<Self, ConfigError> {
+        let mut config = Self::new(url);
+        if let Some(value) = max_connections {
+            let connections = crate::configuration::parse_integer(
+                "DATABASE_POOL_MAX_SIZE",
+                value,
+                *MAX_CONNECTIONS.start() as u64..=*MAX_CONNECTIONS.end() as u64,
+                "conexiones",
+            )?;
+            config.max_connections = Some(connections as usize);
+        }
+        if let Some(value) = pool_timeout {
+            let seconds = crate::configuration::parse_integer(
+                "DATABASE_POOL_TIMEOUT_SECONDS",
+                value,
+                POOL_TIMEOUT_SECONDS,
+                "segundos",
+            )?;
+            config.pool_timeout = Some(Duration::from_secs(seconds));
+        }
+        Ok(config)
+    }
+
+    /// Valida la configuración y crea el pool sin conectar.
+    pub(crate) fn create_pool(&self, lambda: bool) -> Result<Pool, ConfigError> {
+        let max_connections = self.max_connections.unwrap_or(if lambda {
+            DEFAULT_LAMBDA_MAX_CONNECTIONS
+        } else {
+            DEFAULT_MAX_CONNECTIONS
+        });
+        ensure_config!(
+            MAX_CONNECTIONS.contains(&max_connections),
+            "DATABASE_POOL_MAX_SIZE",
+            "Conexiones máximas del pool fuera de rango ({}–{})",
+            MAX_CONNECTIONS.start(),
+            MAX_CONNECTIONS.end()
+        );
+        let pool_timeout = self.pool_timeout.unwrap_or(DEFAULT_POOL_TIMEOUT);
+        ensure_config!(
+            pool_timeout.subsec_nanos() == 0
+                && POOL_TIMEOUT_SECONDS.contains(&pool_timeout.as_secs()),
+            "DATABASE_POOL_TIMEOUT_SECONDS",
+            "Espera del pool fuera de rango ({}–{} segundos enteros)",
+            POOL_TIMEOUT_SECONDS.start(),
+            POOL_TIMEOUT_SECONDS.end()
+        );
+        build_pool(&self.url, max_connections, pool_timeout)
+    }
+}
+
+/// Pool con los valores predeterminados del servidor HTTP: [`DEFAULT_MAX_CONNECTIONS`] y
+/// [`DEFAULT_POOL_TIMEOUT`]. Para otros valores, ver [`DatabaseConfig`].
+pub fn create_pool(database_url: &str) -> Result<Pool, ConfigError> {
+    build_pool(database_url, DEFAULT_MAX_CONNECTIONS, DEFAULT_POOL_TIMEOUT)
+}
+
+fn build_pool(
+    database_url: &str,
+    max_connections: usize,
+    pool_timeout: Duration,
+) -> Result<Pool, ConfigError> {
     let config = parse_database_url(database_url)?;
     let manager = if config.get_ssl_mode() == SslMode::Disable {
         Manager::new(config, NoTls)
@@ -69,13 +213,24 @@ pub fn create_pool(database_url: &str) -> anyhow::Result<Pool> {
         Manager::new(config, rustls_connector()?)
     };
 
-    Ok(Pool::builder(manager).max_size(20).build()?)
+    // Sin espera máxima, una petición con el pool agotado esperaría hasta el límite de tiempo
+    // de la petición. Crear y reciclar conexiones queda sin límite propio: lo acota
+    // `connect_timeout` en la URL.
+    Pool::builder(manager)
+        .max_size(max_connections)
+        .wait_timeout(Some(pool_timeout))
+        .runtime(deadpool_postgres::Runtime::Tokio1)
+        .build()
+        .map_err(|_| ConfigError::new("No se pudo crear el pool de PostgreSQL"))
 }
 
-fn parse_database_url(database_url: &str) -> anyhow::Result<Config> {
-    let url = Url::parse(database_url).map_err(|_| anyhow::anyhow!("invalid DATABASE_URL"))?;
+fn parse_database_url(database_url: &str) -> Result<Config, ConfigError> {
+    let invalid = |message: &'static str| ConfigError::of("DATABASE_URL", message);
+    let url = Url::parse(database_url).map_err(|_| invalid("invalid DATABASE_URL"))?;
     if url.scheme() != "postgres" && url.scheme() != "postgresql" {
-        anyhow::bail!("DATABASE_URL must use postgres or postgresql scheme");
+        return Err(invalid(
+            "DATABASE_URL must use postgres or postgresql scheme",
+        ));
     }
 
     let sslmodes = url
@@ -84,23 +239,25 @@ fn parse_database_url(database_url: &str) -> anyhow::Result<Config> {
         .map(|(_, value)| value.into_owned())
         .collect::<Vec<_>>();
     if sslmodes.len() > 1 {
-        anyhow::bail!("DATABASE_URL must not contain duplicate sslmode parameters");
+        return Err(invalid(
+            "DATABASE_URL must not contain duplicate sslmode parameters",
+        ));
     }
 
     let mut config: Config = database_url
         .parse()
-        .map_err(|_| anyhow::anyhow!("invalid DATABASE_URL"))?;
+        .map_err(|_| invalid("invalid DATABASE_URL"))?;
     let ssl_mode = match sslmodes.first().map(String::as_str) {
         None | Some("disable") => SslMode::Disable,
         Some("require") => SslMode::Require,
-        Some("prefer") => anyhow::bail!("DATABASE_URL sslmode=prefer is not supported"),
-        Some(_) => anyhow::bail!("DATABASE_URL has an unsupported sslmode"),
+        Some("prefer") => return Err(invalid("DATABASE_URL sslmode=prefer is not supported")),
+        Some(_) => return Err(invalid("DATABASE_URL has an unsupported sslmode")),
     };
     config.ssl_mode(ssl_mode);
     Ok(config)
 }
 
-fn rustls_connector() -> anyhow::Result<MakeRustlsConnect> {
+fn rustls_connector() -> Result<MakeRustlsConnect, ConfigError> {
     // Selecting the provider explicitly avoids relying on global provider
     // installation when optional features (such as reqwest) are enabled.
     let provider = Arc::new(default_provider());
@@ -109,21 +266,112 @@ fn rustls_connector() -> anyhow::Result<MakeRustlsConnect> {
     };
     let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .map_err(|_| anyhow::anyhow!("unable to configure PostgreSQL TLS"))?
+        .map_err(|_| ConfigError::new("unable to configure PostgreSQL TLS"))?
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(MakeRustlsConnect::new(config))
 }
 
-pub async fn check_connection(pool: &Pool) -> anyhow::Result<()> {
-    let client = pool.get().await?;
-    client.simple_query("SELECT 1").await?;
-    Ok(())
+/// Comprueba que PostgreSQL responde con `SELECT 1`.
+///
+/// [`Error::DatabaseUnavailable`](crate::Error::DatabaseUnavailable) si no responde (ver
+/// [`is_unavailable`]); [`Error::Configuration`](crate::Error::Configuration) si rechaza la
+/// conexión por otro motivo (credenciales, base inexistente, TLS).
+pub async fn check_connection(pool: &Pool) -> Result<(), crate::Error> {
+    let result: anyhow::Result<()> = async {
+        let client = pool.get().await?;
+        client.simple_query("SELECT 1").await?;
+        Ok(())
+    }
+    .await;
+    result.map_err(|error| {
+        if is_unavailable(&error) {
+            crate::Error::DatabaseUnavailable(error)
+        } else {
+            crate::Error::Configuration(ConfigError::of(
+                "DATABASE_URL",
+                format!(
+                    "PostgreSQL rechazó la conexión: {}",
+                    crate::error::describe(&error)
+                ),
+            ))
+        }
+    })
+}
+
+/// Si el error indica que PostgreSQL no está disponible ahora, no un fallo de la operación:
+/// pool agotado o cerrado, conexión imposible o perdida, servidor apagándose o sin conexiones
+/// libres (`57P01`–`57P03`, `53300`). La frontera HTTP responde `503 service_unavailable` en
+/// lugar de `500`.
+///
+/// Recorre la cadena de causas, así que funciona con errores envueltos en `anyhow` o
+/// [`crate::application::ApplicationError::Internal`].
+pub fn is_unavailable(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        if let Some(error) = cause.downcast_ref::<deadpool_postgres::PoolError>() {
+            return match error {
+                deadpool_postgres::PoolError::Timeout(_) | deadpool_postgres::PoolError::Closed => {
+                    true
+                }
+                deadpool_postgres::PoolError::Backend(error) => postgres_unavailable(error),
+                _ => false,
+            };
+        }
+        cause
+            .downcast_ref::<tokio_postgres::Error>()
+            .is_some_and(postgres_unavailable)
+    })
+}
+
+fn postgres_unavailable(error: &tokio_postgres::Error) -> bool {
+    use tokio_postgres::error::SqlState;
+
+    match error.code() {
+        Some(code) => {
+            *code == SqlState::ADMIN_SHUTDOWN
+                || *code == SqlState::CRASH_SHUTDOWN
+                || *code == SqlState::CANNOT_CONNECT_NOW
+                || *code == SqlState::TOO_MANY_CONNECTIONS
+        }
+        // Sin respuesta del servidor: conexión rechazada, perdida o sin respuesta. Los errores
+        // de autenticación y de TLS también llegan sin código y no son temporales.
+        // `tokio_postgres` no expone el tipo de error: el tiempo agotado de `connect_timeout`
+        // solo se reconoce por su texto, que es fijo.
+        None => {
+            error.is_closed()
+                || error.to_string() == "timeout waiting for server"
+                || std::error::Error::source(error)
+                    .is_some_and(|source| source.downcast_ref::<std::io::Error>().is_some())
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_database_is_recognized_through_wrappers() {
+        use deadpool_postgres::{PoolError, TimeoutType};
+
+        let timeout = || anyhow::Error::from(PoolError::Timeout(TimeoutType::Wait));
+        assert!(is_unavailable(&timeout()));
+        assert!(is_unavailable(&timeout().context("listando productos")));
+        assert!(is_unavailable(&anyhow::Error::from(PoolError::Closed)));
+        // El adaptador puede devolver el error de `transaction` con `?` o el caso de uso
+        // envolverlo en `ApplicationError::Internal` antes de volver a `anyhow`.
+        assert!(is_unavailable(&anyhow::Error::from(
+            TransactionError::Failed(timeout())
+        )));
+        assert!(is_unavailable(&anyhow::Error::from(
+            crate::application::ApplicationError::Internal(timeout())
+        )));
+
+        assert!(!is_unavailable(&anyhow::anyhow!("fallo de la operación")));
+        assert!(!is_unavailable(&anyhow::Error::from(
+            TransactionError::Failed(anyhow::anyhow!("regla incumplida"))
+        )));
+    }
 
     #[test]
     fn contains_pattern_escapes_like_wildcards() {
@@ -176,6 +424,120 @@ mod tests {
     #[test]
     fn constructs_rustls_connector_with_explicit_provider() {
         rustls_connector().expect("TLS connector should not rely on a global provider");
+    }
+
+    const URL: &str = "postgres://user:topsecret@localhost/db";
+
+    #[test]
+    fn pool_defaults_depend_on_the_runtime() {
+        let config = DatabaseConfig::new(URL);
+        let http = config.create_pool(false).unwrap();
+        assert_eq!(http.status().max_size, DEFAULT_MAX_CONNECTIONS);
+        assert_eq!(http.timeouts().wait, Some(DEFAULT_POOL_TIMEOUT));
+        let lambda = config.create_pool(true).unwrap();
+        assert_eq!(lambda.status().max_size, DEFAULT_LAMBDA_MAX_CONNECTIONS);
+        assert_eq!(
+            create_pool(URL).unwrap().status().max_size,
+            DEFAULT_MAX_CONNECTIONS
+        );
+    }
+
+    #[test]
+    fn explicit_pool_values_apply_in_every_runtime() {
+        let config = DatabaseConfig::new(URL)
+            .max_connections(7)
+            .pool_timeout(Duration::from_secs(3));
+        for lambda in [false, true] {
+            let pool = config.create_pool(lambda).unwrap();
+            assert_eq!(pool.status().max_size, 7);
+            assert_eq!(pool.timeouts().wait, Some(Duration::from_secs(3)));
+        }
+    }
+
+    #[test]
+    fn pool_values_from_the_environment_are_validated_without_echoing_them() {
+        let config = DatabaseConfig::from_values(URL.into(), Some("500"), Some("60")).unwrap();
+        let pool = config.create_pool(true).unwrap();
+        assert_eq!(pool.status().max_size, 500);
+        assert_eq!(pool.timeouts().wait, Some(Duration::from_secs(60)));
+
+        for (size, timeout) in [
+            (Some("0"), None),
+            (Some("501"), None),
+            (Some("+5"), None),
+            (Some("cinco"), None),
+            (None, Some("0")),
+            (None, Some("61")),
+            (None, Some("1.5")),
+        ] {
+            let error = DatabaseConfig::from_values(URL.into(), size, timeout)
+                .unwrap_err()
+                .to_string();
+            for value in size.into_iter().chain(timeout) {
+                assert!(!error.contains(&format!(": {value}")), "{error}");
+            }
+            assert!(error.contains("DATABASE_POOL_"), "{error}");
+        }
+    }
+
+    #[test]
+    fn explicit_pool_values_out_of_range_fail_at_startup() {
+        for config in [
+            DatabaseConfig::new(URL).max_connections(0),
+            DatabaseConfig::new(URL).max_connections(501),
+            DatabaseConfig::new(URL).pool_timeout(Duration::ZERO),
+            DatabaseConfig::new(URL).pool_timeout(Duration::from_millis(1500)),
+            DatabaseConfig::new(URL).pool_timeout(Duration::from_secs(61)),
+        ] {
+            assert!(config.create_pool(false).is_err(), "{config:?}");
+        }
+    }
+
+    #[test]
+    fn database_config_debug_hides_the_url() {
+        let debug = format!("{:?}", DatabaseConfig::new(URL).max_connections(3));
+        assert!(
+            !debug.contains("topsecret") && !debug.contains("localhost"),
+            "{debug}"
+        );
+        assert!(debug.contains("max_connections: Some(3)"), "{debug}");
+    }
+
+    #[tokio::test]
+    #[ignore = "Requiere TEST_DATABASE_URL"]
+    async fn postgres_pool_exhaustion_fails_after_the_pool_timeout() -> anyhow::Result<()> {
+        let url = std::env::var("TEST_DATABASE_URL")?;
+        let pool = DatabaseConfig::new(url)
+            .max_connections(1)
+            .pool_timeout(Duration::from_secs(1))
+            .create_pool(false)?;
+        let _held = pool.get().await?;
+        let started = std::time::Instant::now();
+        let error = pool.get().await.expect_err("el pool está agotado");
+        assert!(
+            matches!(error, deadpool_postgres::PoolError::Timeout(_)),
+            "{error}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(
+            is_unavailable(&anyhow::Error::from(error)),
+            "HTTP debe responder 503"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unreachable_server_is_unavailable_not_a_configuration_error() {
+        // Puerto 1 en loopback: conexión rechazada sin depender de la red.
+        let pool = DatabaseConfig::new("postgres://api@127.0.0.1:1/app")
+            .pool_timeout(Duration::from_secs(2))
+            .create_pool(false)
+            .unwrap();
+        let error = check_connection(&pool).await.unwrap_err();
+        assert!(
+            matches!(error, crate::Error::DatabaseUnavailable(_)),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]

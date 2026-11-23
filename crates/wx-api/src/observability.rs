@@ -23,7 +23,9 @@ use tracing::{Level, field};
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
 use crate::{
+    components::TracingLayer,
     configuration::{HttpConfiguration, LogFormat, LoggingConfiguration},
+    error::ConfigError,
     http::{ApiError, internal_error_response},
     metrics::{HttpMetrics, record_http},
 };
@@ -53,46 +55,59 @@ fn is_valid_request_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
 }
 
-/// Instala el subscriber global. Si la aplicación ya instaló uno propio, se respeta.
-pub(crate) fn init_tracing(config: &LoggingConfiguration) -> anyhow::Result<()> {
+/// Instala el subscriber global con los logs del core y las capas de la aplicación. Si la
+/// aplicación ya instaló uno propio, se respeta y `extra_layers` no se usan.
+pub(crate) fn init_tracing(
+    config: &LoggingConfiguration,
+    extra_layers: Vec<TracingLayer>,
+) -> Result<(), ConfigError> {
     let builder = EnvFilter::builder().with_default_directive(LevelFilter::INFO.into());
     let filter = match config.filter.as_deref() {
         // No incluir las directivas recibidas ni el error del parser en el mensaje.
         Some(directives) => builder
             .parse(directives)
-            .map_err(|_| anyhow::anyhow!("RUST_LOG contiene directivas inválidas"))?,
+            .map_err(|_| ConfigError::of("RUST_LOG", "RUST_LOG contiene directivas inválidas"))?,
         None => builder.parse_lossy(""),
     };
     let ansi = std::io::IsTerminal::is_terminal(&std::io::stdout());
-    let subscriber = build_subscriber(config.format, filter, std::io::stdout, ansi);
+    let subscriber = build_subscriber(config.format, filter, std::io::stdout, ansi, extra_layers);
     if tracing::subscriber::set_global_default(subscriber).is_ok() {
         install_panic_hook();
     }
     Ok(())
 }
 
+/// Registro → capas de la aplicación → filtro de `RUST_LOG` → logs. El `EnvFilter` actúa
+/// como filtro global: ninguna capa recibe lo que `RUST_LOG` descarta.
 fn build_subscriber<W>(
     format: LogFormat,
     filter: EnvFilter,
     writer: W,
     ansi: bool,
+    extra_layers: Vec<TracingLayer>,
 ) -> Box<dyn tracing::Subscriber + Send + Sync>
 where
     W: for<'writer> tracing_subscriber::fmt::MakeWriter<'writer> + Send + Sync + 'static,
 {
-    let builder = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(writer);
+    use tracing_subscriber::layer::SubscriberExt;
+
+    // Una lista vacía de capas declara `Interest::never` para todos los callsites y apagaría
+    // también los logs: solo se añade si la aplicación aportó alguna.
+    let extra_layers = (!extra_layers.is_empty()).then_some(extra_layers);
+    let base = tracing_subscriber::registry()
+        .with(extra_layers)
+        .with(filter);
+    let logs = tracing_subscriber::fmt::layer().with_writer(writer);
     match format {
         LogFormat::Json => Box::new(
-            builder
-                .json()
-                .flatten_event(true)
-                .with_current_span(true)
-                .with_span_list(false)
-                .finish(),
+            base.with(
+                logs.json()
+                    .flatten_event(true)
+                    .with_current_span(true)
+                    .with_span_list(false),
+            ),
         ),
-        LogFormat::Text => Box::new(builder.with_ansi(ansi).finish()),
+        LogFormat::Text => Box::new(base.with(logs.with_ansi(ansi))),
     }
 }
 
@@ -149,7 +164,7 @@ pub(crate) fn apply_layers(router: Router, config: &HttpConfiguration, meter: &M
                 ),
         )
         .layer(middleware::from_fn_with_state(
-            HttpMetrics::new(meter),
+            HttpMetrics::new(meter, config.state_metrics),
             record_http,
         ))
         .layer(middleware::from_fn(assign_request_id));
@@ -276,6 +291,7 @@ mod tests {
         router_with(&HttpConfiguration {
             request_timeout: timeout,
             cors_origins: None,
+            ..HttpConfiguration::default()
         })
     }
 
@@ -291,6 +307,7 @@ mod tests {
         router_with(&HttpConfiguration {
             request_timeout: timeout,
             cors_origins: Some(vec![HeaderValue::from_static("https://app.example.com")]),
+            ..HttpConfiguration::default()
         })
     }
 
@@ -505,6 +522,82 @@ mod tests {
         }
     }
 
+    /// Cuenta los eventos por nivel que recibe.
+    #[derive(Clone, Default)]
+    struct CountingLayer(std::sync::Arc<std::sync::Mutex<Vec<Level>>>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CountingLayer {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            self.0.lock().unwrap().push(*event.metadata().level());
+        }
+    }
+
+    #[test]
+    fn application_layers_receive_events_filtered_by_rust_log_alongside_core_logs() {
+        use tracing_subscriber::{Layer, filter::LevelFilter};
+
+        let logs = CapturedLogs::default();
+        let all = CountingLayer::default();
+        let errors = CountingLayer::default();
+        let subscriber = build_subscriber(
+            LogFormat::Json,
+            EnvFilter::new("warn"),
+            logs.clone(),
+            false,
+            vec![
+                Box::new(all.clone()),
+                Box::new(errors.clone().with_filter(LevelFilter::ERROR)),
+            ],
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!("descartado por RUST_LOG");
+            tracing::warn!("aviso");
+            tracing::error!("error");
+        });
+
+        assert_eq!(*all.0.lock().unwrap(), [Level::WARN, Level::ERROR]);
+        assert_eq!(*errors.0.lock().unwrap(), [Level::ERROR]);
+        let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            output.lines().count(),
+            2,
+            "los logs del core siguen: {output}"
+        );
+        assert!(!output.contains("descartado"));
+    }
+
+    #[test]
+    fn a_filtered_application_layer_does_not_hide_core_logs() {
+        use tracing_subscriber::{Layer, filter::LevelFilter};
+
+        for extra in [0, 1] {
+            let logs = CapturedLogs::default();
+            let errors = CountingLayer::default();
+            let layers: Vec<TracingLayer> = match extra {
+                0 => Vec::new(),
+                _ => vec![Box::new(errors.clone().with_filter(LevelFilter::ERROR))],
+            };
+            let subscriber = build_subscriber(
+                LogFormat::Text,
+                EnvFilter::new("info"),
+                logs.clone(),
+                false,
+                layers,
+            );
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::info!("informativo");
+                tracing::error!("error");
+            });
+            let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+            assert_eq!(output.lines().count(), 2, "con {extra} capas: {output}");
+            assert_eq!(errors.0.lock().unwrap().len(), extra);
+        }
+    }
+
     #[derive(Clone)]
     struct LoggedUser(uuid::Uuid);
 
@@ -561,23 +654,28 @@ mod tests {
             EnvFilter::new("info"),
             logs.clone(),
             false,
+            Vec::new(),
         ));
         // Recalcula los callsites que otros tests registraron antes sin subscriber.
         tracing::callsite::rebuild_interest_cache();
         let router = crate::Application::new(
-            Router::new().route(
-                "/items/{id}",
-                get(
-                    |crate::auth::CurrentUser(_): crate::auth::CurrentUser<LoggedUser>| async {
-                        "ok"
-                    },
-                ),
-            ),
+            Router::new()
+                .route(
+                    "/items/{id}",
+                    get(
+                        |crate::auth::CurrentUser(_): crate::auth::CurrentUser<LoggedUser>| async {
+                            "ok"
+                        },
+                    ),
+                )
+                .with_state(crate::auth::AuthService::new(
+                    AlwaysAuthenticated,
+                    FixedResolver(user_id),
+                )),
             utoipa::openapi::OpenApi::new(
                 utoipa::openapi::Info::new("logs", "1"),
                 utoipa::openapi::Paths::new(),
             ),
-            crate::auth::AuthService::new(AlwaysAuthenticated, FixedResolver(user_id)),
         )
         .into_router();
 

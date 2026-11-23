@@ -5,15 +5,38 @@ La biblioteca comparte mecanismos, no entidades ni un CRUD universal. La aplicac
 ## Composición
 
 ```text
-main → wx_api::run(build_app)
-         ├─ configuración, pool y firmante
-         ├─ build_app: repositorios, resolver y routers propios
-         └─ comprobación de base y ejecución del runtime
+main → wx_api::run(Components::new().database().cursors().auth(), build_app)
+         ├─ runtime y configuración de los componentes declarados
+         ├─ build_app(Resources<Database, Cursors, Auth>): repositorios, resolver y routers propios
+         └─ comprobación de base (si se declaró) y ejecución del runtime
 ```
 
-El factory recibe `Resources` y devuelve `Application<U>`. Reutiliza `resources.pool` y `resources.cursor_signer`, y construye el servicio de autenticación con `resources.auth_service(resolver).await`. Combina sus routers y OpenAPI y devuelve `Application::new(router, openapi, auth)`.
+El `main` declara los componentes que usa el servicio y el factory recibe exactamente esos en `Resources<D, C, A>`; pedir uno no declarado no compila (ver [`guides::components`](crate::guides::components)). El factory obtiene `resources.pool()` y `resources.cursor_signer()`, y construye el servicio de autenticación con `resources.auth_service(resolver).await?`. Pasa ese servicio a la función `router` de cada módulo con rutas protegidas, que lo guarda en su estado junto a los casos de uso (`impl FromRef`). Combina sus routers y OpenAPI y devuelve `Application::new(router, openapi)`.
 
 El factory se ejecuta una vez al inicio: no hay un registro dinámico de servicios ni callbacks nuevos por petición. `Application::into_router` permite probar el resultado sin listener. El ejemplo compilable `examples/minimal.rs` muestra las interfaces públicas sin depender de otra aplicación. Su resolver devuelve `None` deliberadamente; sustituirlo por resolución real antes de esperar acceso a `/me`.
+
+## Dependencias de la API pública
+
+La API pública de `wx_api` usa tipos de otros crates. Una aplicación que compile con otra versión de cualquiera de ellos tiene dos crates distintos con el mismo nombre, y el error se ve así: *expected `axum::Router`, found `axum::Router`*. Por eso `wx_api` los reexporta:
+
+| Reexportación | Dónde aparece | Dependencia directa en la aplicación |
+|---|---|---|
+| `wx_api::axum` (y `wx_api::axum::http`) | `Application::new`, extractores, `bearer_token` | No: usar la reexportación |
+| `wx_api::opentelemetry` | métricas | No: usar la reexportación |
+| `wx_api::utoipa` | `Application::new`, `ApiErrorResponse` | Sí, para `#[derive(OpenApi, ToSchema)]` y `#[utoipa::path]` |
+| `wx_api::validator` | `ValidatedJson`, `ValidatedQuery` | Sí, para `#[derive(Validate)]` |
+| `wx_api::uuid` | `AuthenticatedUser::id` | Opcional: los modelos de dominio suelen importarlo directamente |
+| `wx_api::deadpool_postgres`, `wx_api::tokio_postgres` | `Resources::pool`, `database::transaction`, `violated_constraint` | Opcional: el código generado por Cornucopia depende de ellos directamente |
+| `wx_api::tracing_subscriber` | `Components::tracing_layer` | No para filtros y capas propias; los crates de capas externas (Sentry, OpenTelemetry) deben depender de la misma versión 0.3 |
+| `wx_api::anyhow` | `ApplicationError::Internal`, `UserResolver::resolve`, cuerpo de `database::transaction`, `build_app` | Opcional: la aplicación suele declararlo para sus propias funciones, con la misma versión 1.x |
+
+Reglas:
+
+- **Sin derives, usar la reexportación.** Por ejemplo, `use wx_api::axum::{Router, routing::get};`. Así no hay una segunda versión que mantener.
+- **Con derives, dependencia directa con la misma versión.** Los derives generan rutas absolutas (`::utoipa::…`, `::validator::…`) y necesitan el crate como dependencia directa, con la versión que declara `crates/wx-api/Cargo.toml`. Lo mismo vale para activar una feature de Axum, como `macros` para `debug_handler`: se declara `axum` con la misma versión solo para eso y se sigue importando desde `wx_api::axum`.
+- **Una sola versión de cada crate reexportado en `Cargo.lock`.** `cargo tree -d` muestra duplicados; si aparece uno, alinear la dependencia directa con la de `wx-api`.
+- **Una versión mayor nueva rompe `wx-api`.** Subir la versión mayor (o la menor en `0.x`) de un crate reexportado es un cambio incompatible de `wx-api`.
+- **Lo que no se reexporta.** `serde` y `tokio` son estables en 1.x y no se reexportan. `thiserror` solo se usa dentro de `wx_api`: sus errores ([`Error`](crate::Error), [`ConfigError`](crate::ConfigError), [`TransactionError`](crate::database::TransactionError)) son tipos propios. Ver [`guides::errors`](crate::guides::errors).
 
 ## Estructura estándar de un módulo
 

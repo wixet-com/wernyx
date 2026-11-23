@@ -2,6 +2,7 @@
 name = "prueba_axum"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.89"
 
 [workspace]
 members = [".", "crates/wx-api", "crates/database"]
@@ -10,13 +11,14 @@ resolver = "3"
 
 [features]
 default = []
-auth-better-auth-jwt = ["wx-api/auth-better-auth-jwt"]
+auth-jwt = ["wx-api/auth-jwt"]
+auth-better-auth-jwt = ["auth-jwt", "wx-api/auth-better-auth-jwt"]
+auth-cognito = ["auth-jwt", "wx-api/auth-cognito"]
 runtime-lambda = ["wx-api/runtime-lambda"]
 auth-aws-gateway = ["runtime-lambda", "wx-api/auth-aws-gateway"]
 otel = ["wx-api/otel"]
 
 [dependencies]
-axum = "0.8.9"
 validator = { version = "0.20.0", features = ["derive", "unic"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

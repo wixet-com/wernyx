@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::Sha256;
 use utoipa::ToSchema;
 
+use crate::error::ConfigError;
+
 const MAX_CURSOR_LENGTH: usize = 4096;
 const CURSOR_VERSION: u8 = 1;
 /// Separa estas firmas de cualquier otro uso de la misma clave. Es fija y neutral: cada
@@ -25,6 +27,7 @@ pub const DEFAULT_PAGE_LIMIT: u16 = 20;
 pub const SEARCH_SCAN_BUDGET: i64 = 10_000;
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PaginationError {
     InvalidCursor,
     Internal(anyhow::Error),
@@ -58,7 +61,9 @@ pub fn default_page_limit() -> u16 {
     DEFAULT_PAGE_LIMIT
 }
 
+/// Página de un listado. La construye [`PageQuery`]; puede ganar campos sin romper la API.
 #[derive(Debug, Serialize, ToSchema)]
+#[non_exhaustive]
 pub struct CursorPage<T> {
     pub items: Vec<T>,
     pub next_cursor: Option<String>,
@@ -101,18 +106,28 @@ impl CursorSigner {
         Self(key)
     }
 
-    pub fn from_base64(encoded: &str) -> anyhow::Result<Self> {
+    /// Clave de `CURSOR_HMAC_KEY`; el error ([`ConfigError::setting`] = `CURSOR_HMAC_KEY`)
+    /// no incluye el valor.
+    pub fn from_base64(encoded: &str) -> Result<Self, ConfigError> {
         // No incluir el valor ni los errores del decodificador en mensajes de arranque.
+        let invalid = |message: &'static str| ConfigError::of("CURSOR_HMAC_KEY", message);
         if encoded.len() != 44 {
-            anyhow::bail!("CURSOR_HMAC_KEY debe codificar exactamente 32 bytes en Base64 estándar");
+            return Err(invalid(
+                "CURSOR_HMAC_KEY debe codificar exactamente 32 bytes en Base64 estándar",
+            ));
         }
         let decoded = STANDARD
             .decode(encoded)
-            .map_err(|_| anyhow::anyhow!("CURSOR_HMAC_KEY no es Base64 estándar válido"))?;
+            .map_err(|_| invalid("CURSOR_HMAC_KEY no es Base64 estándar válido"))?;
         let key: [u8; 32] = decoded
             .try_into()
-            .map_err(|_| anyhow::anyhow!("CURSOR_HMAC_KEY debe codificar exactamente 32 bytes"))?;
+            .map_err(|_| invalid("CURSOR_HMAC_KEY debe codificar exactamente 32 bytes"))?;
         Ok(Self::from_key(key))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn key(&self) -> &[u8; 32] {
+        &self.0
     }
 }
 

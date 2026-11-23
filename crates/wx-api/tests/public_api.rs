@@ -1,9 +1,10 @@
-use axum::{Router, http::request::Parts, routing::get};
+// Como una aplicación: Axum, utoipa y uuid desde las reexportaciones de `wx_api`.
 use tower::ServiceExt;
-use uuid::Uuid;
 use wx_api::auth::{
     AuthIdentity, AuthService, AuthenticatedUser, AuthenticationProvider, CurrentUser, UserResolver,
 };
+use wx_api::axum::{Router, http::request::Parts, routing::get};
+use wx_api::uuid::Uuid;
 use wx_api::{Application, http::ApiError};
 
 #[derive(Clone)]
@@ -26,11 +27,9 @@ struct TestProvider;
 
 impl AuthenticationProvider for TestProvider {
     async fn authenticate(&self, _: &Parts) -> Result<Option<AuthIdentity>, ApiError> {
-        Ok(Some(AuthIdentity {
-            issuer: "test-issuer".into(),
-            subject: "test-subject".into(),
-            profile: None,
-        }))
+        Ok(Some(
+            AuthIdentity::new("test-issuer", "test-subject", None).unwrap(),
+        ))
     }
 }
 
@@ -55,27 +54,28 @@ async fn protected(CurrentUser(user): CurrentUser<ConsumerUser>) -> String {
 async fn public_api_composes_authentication_router_and_openapi() {
     let make_app = || {
         Application::new(
-            Router::new().route("/protected", get(protected)),
-            utoipa::openapi::OpenApi::new(
-                utoipa::openapi::Info::new("consumer smoke test", "1"),
-                utoipa::openapi::Paths::new(),
+            Router::new()
+                .route("/protected", get(protected))
+                .with_state(AuthService::new(TestProvider, TestResolver)),
+            wx_api::utoipa::openapi::OpenApi::new(
+                wx_api::utoipa::openapi::Info::new("consumer smoke test", "1"),
+                wx_api::utoipa::openapi::Paths::new(),
             ),
-            AuthService::new(TestProvider, TestResolver),
         )
     };
 
     let response = make_app()
         .into_router()
         .oneshot(
-            axum::http::Request::builder()
+            wx_api::axum::http::Request::builder()
                 .uri("/protected")
-                .body(axum::body::Body::empty())
+                .body(wx_api::axum::body::Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), axum::http::StatusCode::OK);
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+    assert_eq!(response.status(), wx_api::axum::http::StatusCode::OK);
+    let body = wx_api::axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
     assert_eq!(
@@ -86,18 +86,58 @@ async fn public_api_composes_authentication_router_and_openapi() {
     let response = make_app()
         .into_router()
         .oneshot(
-            axum::http::Request::builder()
+            wx_api::axum::http::Request::builder()
                 .uri("/openapi.json")
-                .body(axum::body::Body::empty())
+                .body(wx_api::axum::body::Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), axum::http::StatusCode::OK);
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+    assert_eq!(response.status(), wx_api::axum::http::StatusCode::OK);
+    let body = wx_api::axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
     let document = serde_json::from_slice::<serde_json::Value>(&body).unwrap();
     assert_eq!(document["info"]["title"], "consumer smoke test");
     assert!(document["paths"].is_object());
+}
+
+/// La configuración desde código y las capas de tracing se componen con cualquier
+/// declaración; `run` no se ejecuta.
+#[test]
+fn components_accept_code_configuration_and_tracing_layers() {
+    use std::time::Duration;
+    use wx_api::{
+        Components,
+        components::{Cursors, Database},
+        database::DatabaseConfig,
+        pagination::CursorSigner,
+        tracing_subscriber::{Layer, filter::LevelFilter, layer::Identity},
+    };
+
+    let _components: Components<Database, Cursors, ()> = Components::new()
+        .tracing_layer(Identity::new().with_filter(LevelFilter::ERROR))
+        .database_with(
+            DatabaseConfig::new("postgres://api@localhost/app")
+                .max_connections(4)
+                .pool_timeout(Duration::from_secs(2)),
+        )
+        .cursors_with(CursorSigner::from_key([1; 32]))
+        .tracing_layer(Identity::new());
+}
+
+#[test]
+fn library_errors_are_typed_and_application_errors_travel_as_anyhow() {
+    use wx_api::{ConfigError, Error, database::is_unavailable, pagination::CursorSigner};
+
+    let error: ConfigError = CursorSigner::from_base64("clave-corta").unwrap_err();
+    assert_eq!(error.setting(), Some("CURSOR_HMAC_KEY"));
+    assert!(!error.to_string().contains("clave-corta"));
+    assert!(matches!(Error::from(error), Error::Configuration(_)));
+
+    // Los errores técnicos de la aplicación usan el `anyhow` reexportado.
+    let application: wx_api::anyhow::Error = wx_api::anyhow::anyhow!("secreto no encontrado");
+    assert!(!is_unavailable(&application));
+    let error = Error::Application(application);
+    assert!(format!("{error:?}").contains("secreto no encontrado"));
 }

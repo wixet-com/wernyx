@@ -2,15 +2,15 @@
 //! TEST_DATABASE_URL=postgres://... cargo test postgres_cursor -- --ignored
 
 use anyhow::{Context, ensure};
-use axum::{
-    body::{Body, to_bytes},
-    http::Request,
-};
 use deadpool_postgres::{Manager, Pool};
 use serde_json::Value;
 use tokio_postgres::NoTls;
 use tower::ServiceExt;
 use uuid::Uuid;
+use wx_api::axum::{
+    body::{Body, to_bytes},
+    http::Request,
+};
 
 use super::{PostgresUserRepository, UserMetrics};
 use crate::modules::users::{domain::repository::UserRepository, router};
@@ -23,7 +23,7 @@ struct FixedIdentity(AuthIdentity);
 impl AuthenticationProvider for FixedIdentity {
     async fn authenticate(
         &self,
-        _: &axum::http::request::Parts,
+        _: &wx_api::axum::http::request::Parts,
     ) -> Result<Option<AuthIdentity>, ApiError> {
         Ok(Some(self.0.clone()))
     }
@@ -31,11 +31,7 @@ impl AuthenticationProvider for FixedIdentity {
 
 async fn exercise_identity(repository: &PostgresUserRepository, pool: &Pool) -> anyhow::Result<()> {
     let client = pool.get().await?;
-    let identity = AuthIdentity {
-        issuer: "https://auth.example.test".into(),
-        subject: "external-user-1".into(),
-        profile: None,
-    };
+    let identity = AuthIdentity::new("https://auth.example.test", "external-user-1", None).unwrap();
     ensure!(
         repository.resolve(&identity).await?.is_none(),
         "Sin perfil completo no debe crear ni vincular cuentas"
@@ -61,20 +57,13 @@ async fn exercise_identity(repository: &PostgresUserRepository, pool: &Pool) -> 
             && hydrated.first_name == "Ana",
         "Usuario local no hidratado"
     );
-    let other_issuer = AuthIdentity {
-        issuer: "https://other.example.test".into(),
-        subject: identity.subject.clone(),
-        profile: None,
-    };
+    let other_issuer =
+        AuthIdentity::new("https://other.example.test", identity.subject.clone(), None).unwrap();
     ensure!(
         repository.resolve(&other_issuer).await?.is_none(),
         "El subject no es global entre issuers"
     );
-    let hostile = AuthIdentity {
-        issuer: identity.issuer.clone(),
-        subject: "' OR TRUE --".into(),
-        profile: None,
-    };
+    let hostile = AuthIdentity::new(identity.issuer.clone(), "' OR TRUE --", None).unwrap();
     ensure!(
         repository.resolve(&hostile).await?.is_none(),
         "La identidad debe enlazarse por parámetros exactos"
@@ -98,11 +87,8 @@ async fn exercise_identity(repository: &PostgresUserRepository, pool: &Pool) -> 
     let (app, _) = router::router(
         repository.clone(),
         wx_api::pagination::CursorSigner::from_key([9; 32]),
+        AuthService::new(FixedIdentity(identity), repository.clone()),
     );
-    let app = app.layer(axum::Extension(AuthService::new(
-        FixedIdentity(identity),
-        repository.clone(),
-    )));
     let response = app
         .oneshot(Request::builder().uri("/me").body(Body::empty())?)
         .await?;
@@ -124,24 +110,19 @@ async fn exercise_provisioning(
     metrics: &TestMetrics,
 ) -> anyhow::Result<()> {
     let client = pool.get().await?;
-    let identity = AuthIdentity {
-        issuer: "https://auth.example.test".into(),
-        subject: "auto-provisioned".into(),
-        // Coincide con el email de un usuario anterior: no debe vincularse por él.
-        profile: Some(AuthProfile {
-            name: "Nombre completo".into(),
-            email: "local@example.test".into(),
-        }),
-    };
+    // El perfil coincide con el email de un usuario anterior: no debe vincularse por él.
+    let identity = AuthIdentity::new(
+        "https://auth.example.test",
+        "auto-provisioned",
+        Some(AuthProfile::new("Nombre completo", "local@example.test").unwrap()),
+    )
+    .unwrap();
     let (app, _) = router::router(
         repository.clone(),
         wx_api::pagination::CursorSigner::from_key([9; 32]),
+        AuthService::new(FixedIdentity(identity.clone()), repository.clone()),
     );
     let response = app
-        .layer(axum::Extension(AuthService::new(
-            FixedIdentity(identity.clone()),
-            repository.clone(),
-        )))
         .oneshot(Request::builder().uri("/me").body(Body::empty())?)
         .await?;
     ensure!(
@@ -174,10 +155,7 @@ async fn exercise_provisioning(
     );
 
     let mut changed = identity.clone();
-    changed.profile = Some(AuthProfile {
-        name: "Otro nombre".into(),
-        email: "new@example.test".into(),
-    });
+    changed.profile = Some(AuthProfile::new("Otro nombre", "new@example.test").unwrap());
     let existing = repository
         .resolve(&changed)
         .await?
@@ -216,14 +194,18 @@ async fn exercise_provisioning(
         let repository = repository.clone();
         let barrier = barrier.clone();
         tasks.push(tokio::spawn(async move {
-            let identity = AuthIdentity {
-                issuer: "https://auth.example.test".into(),
-                subject: "concurrent-provision".into(),
-                profile: Some(AuthProfile {
-                    name: format!("Concurrent {index}"),
-                    email: format!("concurrent{index}@example.test"),
-                }),
-            };
+            let identity = AuthIdentity::new(
+                "https://auth.example.test",
+                "concurrent-provision",
+                Some(
+                    AuthProfile::new(
+                        format!("Concurrent {index}"),
+                        format!("concurrent{index}@example.test"),
+                    )
+                    .unwrap(),
+                ),
+            )
+            .unwrap();
             barrier.wait().await;
             repository
                 .resolve(&identity)
@@ -299,6 +281,7 @@ async fn page(repository: &PostgresUserRepository, query: &str) -> anyhow::Resul
     let (app, _) = router::router(
         repository.clone(),
         wx_api::pagination::CursorSigner::from_key([9; 32]),
+        wx_api::auth::testing::anonymous(),
     );
     let response = app
         .oneshot(

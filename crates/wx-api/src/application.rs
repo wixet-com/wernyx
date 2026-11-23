@@ -5,6 +5,7 @@
 use std::fmt;
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ApplicationError {
     /// El recurso no existe o no debe revelarse a esta identidad (p. ej. es de otro
     /// propietario). HTTP: `404 not_found`.

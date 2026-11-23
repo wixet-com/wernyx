@@ -1,6 +1,9 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
-use axum::{extract::FromRequestParts, http::request::Parts};
+use axum::{
+    extract::{FromRef, FromRequestParts},
+    http::{header::AUTHORIZATION, request::Parts},
+};
 use serde::Deserialize;
 use uuid::Uuid;
 use validator::Validate;
@@ -8,44 +11,144 @@ use validator::Validate;
 use super::http::ApiError;
 
 pub mod providers;
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
 
+/// Longitud máxima de un token Bearer aceptado por [`bearer_token`].
+pub const MAX_BEARER_TOKEN_BYTES: usize = 16 * 1024;
+const MAX_ISSUER_BYTES: usize = 2048;
+const MAX_SUBJECT_BYTES: usize = 512;
+
+/// Identidad externa verificada por un [`AuthenticationProvider`].
+///
+/// Solo se construye con [`AuthIdentity::new`], que valida issuer y subject; así todos los
+/// providers, incluidos los de la aplicación, aplican las mismas reglas.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AuthIdentity {
     pub issuer: String,
     pub subject: String,
+    /// Perfil opcional para aprovisionar una cuenta nueva; no forma parte del enlace.
     pub profile: Option<AuthProfile>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Validate)]
+impl AuthIdentity {
+    /// Valida issuer (no vacío, hasta 2048 bytes) y subject (no vacío, hasta 512 bytes),
+    /// ambos sin caracteres de control. No normaliza: el enlace usa los valores exactos.
+    pub fn new(
+        issuer: impl Into<String>,
+        subject: impl Into<String>,
+        profile: Option<AuthProfile>,
+    ) -> Result<Self, InvalidIdentity> {
+        let (issuer, subject) = (issuer.into(), subject.into());
+        let valid = |value: &str, max: usize| {
+            !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+        };
+        if !valid(&issuer, MAX_ISSUER_BYTES) || !valid(&subject, MAX_SUBJECT_BYTES) {
+            return Err(InvalidIdentity(()));
+        }
+        Ok(Self {
+            issuer,
+            subject,
+            profile,
+        })
+    }
+}
+
+/// Nombre y email normalizados que aporta el emisor para aprovisionar una cuenta.
+///
+/// Solo se construye con [`AuthProfile::new`] o [`AuthProfile::from_claims`], que recortan
+/// espacios exteriores y validan longitud, caracteres y formato del email.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AuthProfile {
-    #[serde(deserialize_with = "crate::input::trim")]
-    #[validate(length(min = 1, max = 100), non_control_character)]
     pub name: String,
-    #[serde(deserialize_with = "crate::input::trim")]
-    #[validate(length(max = 320), email)]
     pub email: String,
 }
 
-/// Normalize and validate optional claims without requiring a profile for existing links.
-#[cfg(any(feature = "auth-better-auth-jwt", feature = "auth-aws-gateway"))]
-pub(crate) fn auth_profile(
-    name: Option<String>,
-    email: Option<String>,
-) -> Result<Option<AuthProfile>, ()> {
-    let (Some(name), Some(email)) = (name, email) else {
+impl AuthProfile {
+    /// Normaliza y valida un perfil completo.
+    pub fn new(name: impl Into<String>, email: impl Into<String>) -> Result<Self, InvalidIdentity> {
+        Self::from_claims(Some(name.into()), Some(email.into()))?.ok_or(InvalidIdentity(()))
+    }
+
+    /// Perfil desde claims opcionales: `None` si falta alguno (una identidad ya vinculada no
+    /// los necesita) y error si están presentes pero no son válidos.
+    pub fn from_claims(
+        name: Option<String>,
+        email: Option<String>,
+    ) -> Result<Option<Self>, InvalidIdentity> {
+        let (Some(name), Some(email)) = (name, email) else {
+            return Ok(None);
+        };
+        // Ejecutar exactamente los normalizadores y validadores declarados en el DTO.
+        let claims = ProfileClaims::deserialize(serde::de::value::MapDeserializer::<
+            _,
+            serde::de::value::Error,
+        >::new(
+            [("name", name), ("email", email)].into_iter()
+        ))
+        .map_err(|_| InvalidIdentity(()))?;
+        claims.validate().map_err(|_| InvalidIdentity(()))?;
+        Ok(Some(Self {
+            name: claims.name,
+            email: claims.email,
+        }))
+    }
+}
+
+#[derive(Deserialize, Validate)]
+struct ProfileClaims {
+    #[serde(deserialize_with = "crate::input::trim")]
+    #[validate(length(min = 1, max = 100), non_control_character)]
+    name: String,
+    #[serde(deserialize_with = "crate::input::trim")]
+    #[validate(length(max = 320), email)]
+    email: String,
+}
+
+/// Identidad o perfil rechazados por [`AuthIdentity::new`] o [`AuthProfile::from_claims`].
+///
+/// No incluye el valor recibido. Un provider lo traduce a [`ApiError::Unauthorized`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidIdentity(());
+
+impl std::fmt::Display for InvalidIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("identidad externa no válida")
+    }
+}
+
+impl std::error::Error for InvalidIdentity {}
+
+/// Token de `Authorization: Bearer <token>`, con el parseo estricto de los providers incluidos.
+///
+/// - Sin cabecera: `Ok(None)` (petición anónima).
+/// - Varias cabeceras, otro esquema, token vacío, con espacios o de más de
+///   [`MAX_BEARER_TOKEN_BYTES`]: [`ApiError::Unauthorized`]. El esquema no distingue
+///   mayúsculas.
+///
+/// No verifica el token: eso corresponde al provider.
+pub fn bearer_token(parts: &Parts) -> Result<Option<&str>, ApiError> {
+    let mut headers = parts.headers.get_all(AUTHORIZATION).iter();
+    let Some(value) = headers.next() else {
         return Ok(None);
     };
-    // Ejecutar exactamente los normalizadores declarados en el DTO, también
-    // para los claims de AWS que ya vienen como strings en el contexto.
-    let profile = AuthProfile::deserialize(serde::de::value::MapDeserializer::<
-        _,
-        serde::de::value::Error,
-    >::new(
-        [("name", name), ("email", email)].into_iter()
-    ))
-    .map_err(|_| ())?;
-    profile.validate().map_err(|_| ())?;
-    Ok(Some(profile))
+    if headers.next().is_some() {
+        return Err(ApiError::Unauthorized);
+    }
+    let value = value.to_str().map_err(|_| ApiError::Unauthorized)?;
+    let Some((scheme, token)) = value.split_once(' ') else {
+        return Err(ApiError::Unauthorized);
+    };
+    if !scheme.eq_ignore_ascii_case("Bearer")
+        || token.is_empty()
+        || token.len() > MAX_BEARER_TOKEN_BYTES
+        || token.bytes().any(|b| b.is_ascii_whitespace())
+    {
+        return Err(ApiError::Unauthorized);
+    }
+    Ok(Some(token))
 }
 
 pub trait AuthenticatedUser: Clone + Send + Sync + 'static {
@@ -53,6 +156,12 @@ pub trait AuthenticatedUser: Clone + Send + Sync + 'static {
     fn email(&self) -> &str;
 }
 
+/// Obtiene la identidad verificada de una petición.
+///
+/// `Ok(None)` solo si no hay credencial; una credencial inválida es
+/// [`ApiError::Unauthorized`] y un fallo de una dependencia,
+/// [`ApiError::AuthenticationUnavailable`]. Los incluidos están en [`providers`]; para uno
+/// propio, ver «Provider propio» en [`guides::authentication`](crate::guides::authentication).
 pub trait AuthenticationProvider: Send + Sync + 'static {
     fn authenticate(
         &self,
@@ -97,7 +206,12 @@ where
     }
 }
 
-/// Authentication dependencies attached to a router as an Extension.
+/// Provider y resolver de la aplicación, construido una vez al arrancar con
+/// [`Resources::auth_service`](crate::Resources::auth_service).
+///
+/// Va en el estado de los routers que usan [`CurrentUser`] u [`OptionalUser`]: el estado debe
+/// implementar `FromRef` hacia `AuthService<U>`. Si falta, el handler no compila. Clonarlo
+/// solo copia dos punteros.
 pub struct AuthService<U: AuthenticatedUser> {
     provider: Arc<dyn ProviderAdapter>,
     resolver: Arc<dyn ResolverAdapter<U>>,
@@ -136,22 +250,19 @@ enum ResolvedUser<U> {
     User(Arc<U>),
 }
 
-async fn resolve_request_user<U: AuthenticatedUser>(
+async fn resolve_request_user<S, U>(
     parts: &mut Parts,
-) -> Result<ResolvedUser<U>, ApiError> {
+    state: &S,
+) -> Result<ResolvedUser<U>, ApiError>
+where
+    U: AuthenticatedUser,
+    AuthService<U>: FromRef<S>,
+{
     if let Some(cached) = parts.extensions.get::<ResolvedUser<U>>() {
         return Ok(cached.clone());
     }
 
-    let service = parts
-        .extensions
-        .get::<AuthService<U>>()
-        .cloned()
-        .ok_or_else(|| {
-            ApiError::Internal(anyhow::anyhow!(
-                "AuthService is missing from request extensions"
-            ))
-        })?;
+    let service = AuthService::<U>::from_ref(state);
     let Some(identity) = service.provider.authenticate(parts).await? else {
         let result = ResolvedUser::Anonymous;
         parts.extensions.insert(result.clone());
@@ -172,15 +283,51 @@ async fn resolve_request_user<U: AuthenticatedUser>(
     Ok(resolved)
 }
 
+/// Exige un usuario local hidratado: `401` sin identidad, `403` sin vínculo local.
+///
+/// El estado del router debe aportar el [`AuthService<U>`] (`AuthService<U>: FromRef<S>`); si
+/// no, el handler no compila (ver [`guides::components`](crate::guides::components)):
+///
+/// ```compile_fail,E0308
+/// use axum::{Router, routing::get};
+/// use wx_api::auth::{AuthenticatedUser, CurrentUser};
+/// # #[derive(Clone)] struct User;
+/// # impl AuthenticatedUser for User {
+/// #     fn id(&self) -> uuid::Uuid { uuid::Uuid::nil() }
+/// #     fn email(&self) -> &str { "" }
+/// # }
+/// async fn me(CurrentUser(_user): CurrentUser<User>) {}
+///
+/// // Sin AuthService<User> en el estado: no compila.
+/// let router: Router = Router::new().route("/me", get(me));
+/// ```
+///
+/// Con el servicio en el estado, compila:
+///
+/// ```
+/// use axum::{Router, routing::get};
+/// use wx_api::auth::{AuthService, AuthenticatedUser, CurrentUser};
+/// # #[derive(Clone)] struct User;
+/// # impl AuthenticatedUser for User {
+/// #     fn id(&self) -> uuid::Uuid { uuid::Uuid::nil() }
+/// #     fn email(&self) -> &str { "" }
+/// # }
+/// async fn me(CurrentUser(_user): CurrentUser<User>) {}
+///
+/// fn router(auth: AuthService<User>) -> Router {
+///     Router::new().route("/me", get(me)).with_state(auth)
+/// }
+/// ```
 impl<S, U> FromRequestParts<S> for CurrentUser<U>
 where
     S: Send + Sync,
     U: AuthenticatedUser,
+    AuthService<U>: FromRef<S>,
 {
     type Rejection = ApiError;
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        match resolve_request_user(parts).await? {
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        match resolve_request_user(parts, state).await? {
             ResolvedUser::User(user) => Ok(Self(user)),
             ResolvedUser::Anonymous => Err(ApiError::Unauthorized),
             ResolvedUser::Unlinked => Err(ApiError::Forbidden),
@@ -188,15 +335,18 @@ where
     }
 }
 
+/// Usuario local si hay identidad: `None` solo sin credencial. Como [`CurrentUser`], exige
+/// `AuthService<U>: FromRef<S>` al compilar.
 impl<S, U> FromRequestParts<S> for OptionalUser<U>
 where
     S: Send + Sync,
     U: AuthenticatedUser,
+    AuthService<U>: FromRef<S>,
 {
     type Rejection = ApiError;
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        match resolve_request_user(parts).await? {
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        match resolve_request_user(parts, state).await? {
             ResolvedUser::User(user) => Ok(Self(Some(user))),
             ResolvedUser::Anonymous => Ok(Self(None)),
             ResolvedUser::Unlinked => Err(ApiError::Forbidden),
@@ -214,7 +364,6 @@ mod tests {
     use axum::{
         Router,
         body::Body,
-        extract::Extension,
         http::{Request, StatusCode},
         routing::get,
     };
@@ -326,7 +475,7 @@ mod tests {
                 "/",
                 get(|CurrentUser::<TestUser>(_): CurrentUser<TestUser>| async { StatusCode::OK }),
             )
-            .layer(Extension(service));
+            .with_state(service);
         let response = app.oneshot(Request::new(Body::empty())).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
@@ -352,7 +501,7 @@ mod tests {
                     },
                 ),
             )
-            .layer(Extension(service));
+            .with_state(service);
         assert_eq!(
             app.oneshot(Request::new(Body::empty()))
                 .await
@@ -381,7 +530,7 @@ mod tests {
                     },
                 ),
             )
-            .layer(Extension(service));
+            .with_state(service);
         assert_eq!(
             app.oneshot(Request::new(Body::empty()))
                 .await
@@ -401,7 +550,7 @@ mod tests {
                 "/",
                 get(|CurrentUser::<TestUser>(_): CurrentUser<TestUser>| async { StatusCode::OK }),
             )
-            .layer(Extension(service));
+            .with_state(service);
         let response = app.oneshot(Request::new(Body::empty())).await.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert_eq!(body_json(response).await["code"], "forbidden");
@@ -411,7 +560,7 @@ mod tests {
                 "/",
                 get(|OptionalUser::<TestUser>(_): OptionalUser<TestUser>| async { StatusCode::OK }),
             )
-            .layer(Extension(service))
+            .with_state(service)
             .oneshot(Request::new(Body::empty()))
             .await
             .unwrap();
@@ -440,7 +589,7 @@ mod tests {
                     ),
                 )
             }
-            .layer(Extension(service));
+            .with_state(service);
             assert_eq!(
                 app.oneshot(Request::new(Body::empty()))
                     .await
@@ -455,7 +604,7 @@ mod tests {
                 "/",
                 get(|OptionalUser::<TestUser>(_): OptionalUser<TestUser>| async { StatusCode::OK }),
             )
-            .layer(Extension(service));
+            .with_state(service);
         assert_eq!(
             app.oneshot(Request::new(Body::empty()))
                 .await
@@ -473,7 +622,7 @@ mod tests {
                 "/",
                 get(|OptionalUser::<TestUser>(_): OptionalUser<TestUser>| async { StatusCode::OK }),
             )
-            .layer(Extension(service));
+            .with_state(service);
         assert_eq!(
             app.oneshot(Request::new(Body::empty()))
                 .await
@@ -485,27 +634,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_service_is_internal_error() {
-        let app = Router::new().route(
-            "/",
-            get(|OptionalUser::<TestUser>(_): OptionalUser<TestUser>| async { StatusCode::OK }),
-        );
-        assert_eq!(
-            app.oneshot(Request::new(Body::empty()))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::INTERNAL_SERVER_ERROR
-        );
-    }
-
-    #[tokio::test]
     async fn public_handler_does_not_authenticate() {
         let (service, provider_calls, resolver_calls) =
             setup(ProviderResult::Identity, Some(user()), false);
         let app = Router::new()
             .route("/", get(|| async { StatusCode::OK }))
-            .layer(Extension(service));
+            .with_state(service);
         assert_eq!(
             app.oneshot(Request::new(Body::empty()))
                 .await
@@ -526,7 +660,7 @@ mod tests {
                 "/",
                 get(|CurrentUser::<TestUser>(_): CurrentUser<TestUser>| async { StatusCode::OK }),
             )
-            .layer(Extension(service));
+            .with_state(service);
         for _ in 0..2 {
             assert_eq!(
                 app.clone()
@@ -539,5 +673,83 @@ mod tests {
         }
         assert_eq!(provider_calls.load(Ordering::SeqCst), 2);
         assert_eq!(resolver_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn identity_rules_are_shared_by_every_provider() {
+        let identity = AuthIdentity::new("https://issuer", "' OR TRUE --", None).unwrap();
+        assert_eq!(
+            identity.subject, "' OR TRUE --",
+            "el subject se conserva exacto"
+        );
+        for (issuer, subject) in [
+            ("", "sub"),
+            ("https://issuer", ""),
+            ("https://issuer", "a\u{0000}b"),
+            ("https://iss\nuer", "sub"),
+            ("https://issuer", &"s".repeat(513)),
+            (&"i".repeat(2049), "sub"),
+        ] {
+            let error = AuthIdentity::new(issuer, subject, None).unwrap_err();
+            assert_eq!(error.to_string(), "identidad externa no válida");
+        }
+        assert!(AuthIdentity::new("https://issuer", "s".repeat(512), None).is_ok());
+    }
+
+    #[test]
+    fn profiles_are_normalized_and_validated() {
+        let profile = AuthProfile::new("  Ana García ", " ana@example.com ").unwrap();
+        assert_eq!(
+            (profile.name.as_str(), profile.email.as_str()),
+            ("Ana García", "ana@example.com")
+        );
+        assert_eq!(AuthProfile::from_claims(Some("Ana".into()), None), Ok(None));
+        assert_eq!(
+            AuthProfile::from_claims(None, Some("a@example.com".into())),
+            Ok(None)
+        );
+        for (name, email) in [
+            (" ", "ana@example.com"),
+            ("Ana", "no-email"),
+            ("Ana\u{0007}", "ana@example.com"),
+        ] {
+            assert!(AuthProfile::new(name, email).is_err());
+            assert!(AuthProfile::from_claims(Some(name.into()), Some(email.into())).is_err());
+        }
+    }
+
+    #[test]
+    fn bearer_token_parsing_is_strict() {
+        use axum::http::HeaderValue;
+        let parts = |values: &[&str]| {
+            let mut parts = Request::new(()).into_parts().0;
+            for value in values {
+                parts
+                    .headers
+                    .append(AUTHORIZATION, HeaderValue::from_str(value).unwrap());
+            }
+            parts
+        };
+        assert_eq!(bearer_token(&parts(&[])).unwrap(), None);
+        assert_eq!(
+            bearer_token(&parts(&["Bearer abc.def"])).unwrap(),
+            Some("abc.def")
+        );
+        assert_eq!(bearer_token(&parts(&["bEaReR abc"])).unwrap(), Some("abc"));
+        let long = format!("Bearer {}", "a".repeat(MAX_BEARER_TOKEN_BYTES + 1));
+        for invalid in [
+            vec!["Basic abc"],
+            vec!["Bearer "],
+            vec!["Bearer"],
+            vec!["Bearer a b"],
+            vec!["Bearer a\tb"],
+            vec!["Bearer a", "Bearer b"],
+            vec![long.as_str()],
+        ] {
+            assert!(
+                matches!(bearer_token(&parts(&invalid)), Err(ApiError::Unauthorized)),
+                "{invalid:?}"
+            );
+        }
     }
 }

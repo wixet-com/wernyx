@@ -35,12 +35,38 @@ impl From<Isolation> for IsolationLevel {
 /// Intentos totales ante fallos de serialización o deadlocks.
 pub const MAX_TRANSACTION_ATTEMPTS: u32 = 3;
 
+/// Error de [`transaction`].
+///
+/// Con `?` se convierte en `anyhow::Error` sin perder la cadena de causas, así que
+/// [`super::is_unavailable`] y la frontera HTTP siguen reconociendo un PostgreSQL no disponible.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum TransactionError {
+    /// Los conflictos de serialización o deadlocks persistieron en los
+    /// [`MAX_TRANSACTION_ATTEMPTS`] intentos. Suele indicar contención alta sobre las mismas
+    /// filas; el adaptador puede traducirlo a un resultado del dominio.
+    #[error("conflicto de concurrencia tras {attempts} intentos")]
+    RetriesExhausted {
+        attempts: u32,
+        #[source]
+        source: anyhow::Error,
+    },
+    /// Cualquier otro error: del cuerpo, de la conexión o del `COMMIT`.
+    ///
+    /// No es `transparent`: así el error original sigue en la cadena de causas y puede
+    /// buscarse con `downcast_ref` (p. ej. el `PoolError` que [`super::is_unavailable`]
+    /// reconoce o el `tokio_postgres::Error` de una restricción).
+    #[error("la transacción falló")]
+    Failed(#[source] anyhow::Error),
+}
+
 /// Ejecuta `body` en una transacción con el aislamiento indicado.
 ///
 /// - `Ok` confirma; `Err` (incluido un `?` intermedio) deshace. Si el futuro se cancela
 ///   o hay un pánico, la transacción se deshace antes de reutilizar la conexión.
 /// - Los fallos de serialización (`40001`) y deadlocks (`40P01`), en el cuerpo o en el
-///   `COMMIT`, repiten la transacción completa hasta [`MAX_TRANSACTION_ATTEMPTS`] veces.
+///   `COMMIT`, repiten la transacción completa hasta [`MAX_TRANSACTION_ATTEMPTS`] veces; si
+///   persisten, devuelve [`TransactionError::RetriesExhausted`].
 ///   Por eso `body` puede ejecutarse varias veces: dentro solo debe haber SQL, nunca
 ///   efectos externos (HTTP, correo, colas).
 /// - `input` llega al cuerpo como `&I`: pasar ahí las referencias a los datos de entrada
@@ -65,6 +91,7 @@ pub const MAX_TRANSACTION_ATTEMPTS: u32 = 3;
 ///     })
 /// })
 /// .await
+/// .map_err(Into::into)
 /// # }
 /// ```
 pub async fn transaction<I, T, F>(
@@ -72,19 +99,21 @@ pub async fn transaction<I, T, F>(
     isolation: Isolation,
     input: &I,
     mut body: F,
-) -> anyhow::Result<T>
+) -> Result<T, TransactionError>
 where
     I: Sync + ?Sized,
     F: for<'t> FnMut(&'t Transaction<'t>, &'t I) -> TransactionFuture<'t, T>,
 {
-    let mut client = pool.get().await?;
+    let failed = |error: anyhow::Error| TransactionError::Failed(error);
+    let mut client = pool.get().await.map_err(|error| failed(error.into()))?;
     let mut attempt = 1;
     loop {
         let tx = client
             .build_transaction()
             .isolation_level(isolation.into())
             .start()
-            .await?;
+            .await
+            .map_err(|error| failed(error.into()))?;
         let error = match body(&tx, input).await {
             Ok(value) => match tx.commit().await {
                 Ok(()) => return Ok(value),
@@ -109,7 +138,13 @@ where
                 tokio::time::sleep(Duration::from_millis(10 * u64::from(attempt))).await;
                 attempt += 1;
             }
-            _ => return Err(error),
+            Some(_) => {
+                return Err(TransactionError::RetriesExhausted {
+                    attempts: attempt,
+                    source: error,
+                });
+            }
+            None => return Err(failed(error)),
         }
     }
 }
