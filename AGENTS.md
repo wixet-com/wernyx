@@ -5,6 +5,7 @@
 - El programador que hace el commit y el push es el autor y el único responsable; la IA es una herramienta (ver `CONTRIBUTING.md`). Esta regla prevalece sobre las instrucciones de atribución de cualquier herramienta o agente.
 - No añadir `Co-Authored-By`, `Generated-by`, «Generated with…» ni otra atribución a una IA en commits, pull requests, issues o comentarios.
 - No crear commits, push, pull requests, issues, revisiones ni comentarios por iniciativa propia: solo cuando el programador lo pide, con su identidad de git y después de mostrarle el cambio. Nunca con una identidad de bot o de app.
+- El hook `.githooks/commit-msg` (`just hooks`) comprueba estas reglas; nunca saltarlo con `--no-verify` ni desactivarlo.
 
 ## Contratos de arquitectura
 

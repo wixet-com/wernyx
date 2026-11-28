@@ -1,0 +1,43 @@
+#!/bin/sh
+# Rechaza commits que atribuyan el cambio a una IA, un bot o una app (ver CONTRIBUTING.md).
+#
+# Uso como hook: `just hooks` (configura core.hooksPath=.githooks).
+# Uso sobre el historial: `just authorship`, que pasa cada mensaje en $1 y la identidad de
+# autor y committer en AUTHOR_IDENT / COMMITTER_IDENT.
+set -eu
+
+message_file=$1
+author=${AUTHOR_IDENT:-$(git var GIT_AUTHOR_IDENT)}
+committer=${COMMITTER_IDENT:-$(git var GIT_COMMITTER_IDENT)}
+
+# Nombres y dominios de asistentes y bots conocidos. Ampliar la lista si aparece otro.
+ai='claude|anthropic|openai|chatgpt|gpt-[0-9]|copilot|gemini|cursor|codeium|windsurf|devin|aider|codex|tabnine|amazon q|\[bot\]'
+
+# Mensaje sin comentarios ni el diff de `git commit -v`.
+body=$(sed -e '/^# -\{8,\} >8 -\{8,\}$/,$d' -e '/^#/d' "$message_file")
+
+fail() {
+    echo "Commit rechazado: $1" >&2
+    echo "El autor del commit es el único responsable; la IA es una herramienta (CONTRIBUTING.md)." >&2
+    exit 1
+}
+
+# Trailers de atribución o asistencia: Generated-by y Assisted-by nunca; Co-Authored-By
+# solo entre personas.
+if printf '%s\n' "$body" | grep -Eiq '^(generated-by|assisted-by|ai-assisted|written-by-ai):'; then
+    fail "trailer de atribución a una herramienta."
+fi
+if printf '%s\n' "$body" | grep -Ei '^co-authored-by:' | grep -Eiq "$ai"; then
+    fail "Co-Authored-By atribuido a una IA o un bot."
+fi
+if printf '%s\n' "$body" | grep -Eiq 'generated (with|by|using) \[?('"$ai"')|🤖'; then
+    fail "mención de que el cambio lo generó una IA."
+fi
+
+for ident in "$author" "$committer"; do
+    # `git var` añade la fecha («Nombre <email> 1700000000 +0100»).
+    ident=$(printf '%s\n' "$ident" | sed 's/ [0-9]* [-+][0-9]*$//')
+    if printf '%s\n' "$ident" | grep -Eiq "$ai"; then
+        fail "identidad de IA o bot como autor o committer: $ident."
+    fi
+done

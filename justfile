@@ -12,6 +12,24 @@ version := `sed -n '0,/^version = "\(.*\)"$/s//\1/p' crates/wx-api/Cargo.toml`
 default:
     @just --list
 
+# Activa los hooks versionados de .githooks (una vez por clon).
+hooks:
+    git config core.hooksPath .githooks
+
+# Comprueba la política de autoría (CONTRIBUTING.md) en los commits de la rama actual.
+authorship:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    message=$(mktemp)
+    trap 'rm -f "$message"' EXIT
+    for commit in $(git rev-list HEAD); do
+        git log -1 --format=%B "$commit" > "$message"
+        AUTHOR_IDENT=$(git log -1 --format='%an <%ae>' "$commit") \
+        COMMITTER_IDENT=$(git log -1 --format='%cn <%ce>' "$commit") \
+            .githooks/commit-msg "$message" || { echo "en el commit $commit" >&2; exit 1; }
+    done
+    echo "Política de autoría: $(git rev-list --count HEAD) commits correctos."
+
 # Formato, clippy (con y sin features) y pruebas sin PostgreSQL.
 check:
     cargo fmt --all --check
@@ -65,5 +83,5 @@ changelog:
     @echo "CHANGELOG con la sección de {{version}}"
 
 # Todo, antes de etiquetar wx-api-v<versión>.
-release-check: check features msrv docs semver test-postgres changelog
+release-check: authorship check features msrv docs semver test-postgres changelog
     @echo "wx-api {{version}} lista: etiquetar con 'git tag wx-api-v{{version}}'"
