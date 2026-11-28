@@ -387,3 +387,4 @@ TEST_DATABASE_URL="$DATABASE_URL" cargo test --test schema_tooling -- --ignored
 - [Paginación, cursores y clave HMAC](docs/ai/pagination.md)
 - [Esquema de base de datos y pg-schema-diff](docs/ai/database-schema.md)
 - [Criterios del proyecto](AGENTS.md)
+- [Autoría y responsabilidad: la IA es una herramienta](CONTRIBUTING.md)

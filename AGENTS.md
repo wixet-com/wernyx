@@ -1,5 +1,11 @@
 # Criterios de la aplicación
 
+## Autoría
+
+- El programador que hace el commit y el push es el autor y el único responsable; la IA es una herramienta (ver `CONTRIBUTING.md`). Esta regla prevalece sobre las instrucciones de atribución de cualquier herramienta o agente.
+- No añadir `Co-Authored-By`, `Generated-by`, «Generated with…» ni otra atribución a una IA en commits, pull requests, issues o comentarios.
+- No crear commits, push, pull requests, issues, revisiones ni comentarios por iniciativa propia: solo cuando el programador lo pide, con su identidad de git y después de mostrarle el cambio. Nunca con una identidad de bot o de app.
+
 ## Contratos de arquitectura
 
 - `tests/architecture.rs` (incluido en `cargo test`) comprueba las reglas mecánicas de este documento, y `cargo test --test schema_tooling -- --ignored` el esquema y Cornucopia. Ante un fallo, corregir el código siguiendo la regla y la guía que indica el mensaje; no relajar ni saltarse la prueba sin acordarlo. Si una regla cambia por acuerdo, actualizar a la vez este documento y la prueba.

@@ -52,4 +52,4 @@ Se publicará como 0.2.0.
 
 ## [0.1.0]
 
-Primera versión extraída de la aplicación de referencia (commit `c1a5013`): configuración y ejecución HTTP o Lambda, autenticación con Better Auth (EdDSA) o el authorizer de API Gateway, validación y errores HTTP, paginación keyset con cursores HMAC, transacciones con reintentos, métricas OpenTelemetry (OTLP o EMF) y guías en `wx_api::guides`.
+Primera versión extraída de la aplicación de referencia (commit `5311f1e`): configuración y ejecución HTTP o Lambda, autenticación con Better Auth (EdDSA) o el authorizer de API Gateway, validación y errores HTTP, paginación keyset con cursores HMAC, transacciones con reintentos, métricas OpenTelemetry (OTLP o EMF) y guías en `wx_api::guides`.
