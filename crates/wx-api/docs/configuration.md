@@ -10,7 +10,6 @@ Las features predeterminadas están vacías. Cada aplicación declara las que ne
 | `auth-better-auth-jwt` | Preset de Better Auth (`AUTH_PROVIDER=better-auth-jwt`, EdDSA/Ed25519). Incluye `auth-jwt` |
 | `auth-cognito` | Preset de Amazon Cognito (`AUTH_PROVIDER=cognito`, RS256). Incluye `auth-jwt` |
 | `runtime-lambda` | Añade el runtime de AWS Lambda. El servidor HTTP sigue compilado; cuál se usa se decide al arrancar (ver [Runtime](#runtime)) |
-| `auth-aws-gateway` | Consume el contexto autenticado de HTTP API v2. Incluye `runtime-lambda`, porque ese contexto solo llega en invocaciones de Lambda, sin activar el verificador JWT directo |
 | `otel` | SDK de OpenTelemetry y exportadores de métricas OTLP/HTTP o CloudWatch EMF (`OTEL_METRICS_EXPORTER`); ver [`guides::metrics`](crate::guides::metrics) y [`guides::metrics_export`](crate::guides::metrics_export). En Lambda exporta además al terminar cada invocación |
 | `test-util` | Utilidades para pruebas de la aplicación ([`metrics::testing`](crate::metrics::testing)). Solo en `[dev-dependencies]` |
 
@@ -29,7 +28,7 @@ El provider se selecciona con `AUTH_PROVIDER`. Debe existir, ser válido y estar
 
 Lambda define `AWS_LAMBDA_RUNTIME_API` en todas las funciones, y emuladores como `cargo lambda watch` también: en los despliegues normales no hay que configurar nada. Cualquier otro valor de `WX_RUNTIME` impide el arranque, y elegir Lambda en un binario sin ese runtime nunca cae a HTTP en silencio. El arranque registra el runtime elegido (`runtime` en el evento «Runtime seleccionado»).
 
-`WX_RUNTIME=http` sirve para [Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter), que ejecuta un servidor HTTP dentro de Lambda con `AWS_LAMBDA_RUNTIME_API` presente. Ese modo no admite `AUTH_PROVIDER=aws-gateway`: el contexto del authorizer solo llega a las invocaciones nativas y las cabeceras que añade el adaptador las podría enviar cualquier cliente. `aws-gateway` fuera del runtime Lambda impide el arranque.
+`WX_RUNTIME=http` sirve para [Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter), que ejecuta un servidor HTTP dentro de Lambda con `AWS_LAMBDA_RUNTIME_API` presente.
 
 Lo que cambia según el runtime elegido:
 
@@ -50,7 +49,7 @@ Un binario con `runtime-lambda` funciona en ambos sitios. Tener los dos runtimes
 | `DATABASE_POOL_MAX_SIZE` | Con `.database()`: conexiones máximas del pool, rango 1–500. Por defecto 20 con HTTP y 2 con Lambda (una invocación a la vez por instancia) |
 | `DATABASE_POOL_TIMEOUT_SECONDS` | Con `.database()`: espera máxima por una conexión libre, 5 por defecto, rango 1–60. Agotada, la operación falla con un error interno en lugar de esperar al límite de la petición |
 | `CURSOR_HMAC_KEY` | Obligatoria si declara `.cursors()`; 32 bytes aleatorios codificados en Base64 estándar, persistentes y sin valor por defecto |
-| `AUTH_PROVIDER` | Obligatoria si declara `.auth()`: `better-auth-jwt`, `cognito`, `jwt` o `aws-gateway` (este, solo con el runtime Lambda) |
+| `AUTH_PROVIDER` | Obligatoria si declara `.auth()`: `better-auth-jwt`, `cognito` o `jwt` |
 | `WX_RUNTIME` | Opcional: `http` o `lambda`. Sin definir, se detecta; ver [Runtime](#runtime) |
 | `PORT` | Solo HTTP: 3000 por defecto, entero 1–65535; inválido impide el arranque. Lambda lo ignora |
 | `LOG_FORMAT` | `json` (por defecto) o `text`; cualquier otro valor impide el arranque |
@@ -158,19 +157,7 @@ Requiere `auth-jwt` y `AUTH_PROVIDER=jwt`.
 
 Para comprobar `client_id` en lugar de `aud` o exigir otros claims, construir [`JwtProvider`](crate::auth::providers::jwt::JwtProvider) en `build_app`; ver [`guides::authentication`](crate::guides::authentication).
 
-Para verificar JWT dentro de Lambda, combinar `runtime-lambda` con la feature del provider (`auth-better-auth-jwt`, `auth-cognito` o `auth-jwt`). No configurar a la vez un authorizer JWT nativo incompatible con esos tokens.
-
-## Contexto de AWS Gateway
-
-Requiere `auth-aws-gateway` y `AUTH_PROVIDER=aws-gateway`.
-
-| Variable | Contrato |
-|---|---|
-| `AUTH_ISSUER` | Obligatoria; issuer esperado |
-| `AUTH_AWS_API_ID` | Obligatoria; API HTTP permitida |
-| `AUTH_AWS_ACCOUNT_ID` | Obligatoria; cuenta AWS permitida |
-
-Issuer y audience deben configurarse también en el authorizer. `AUTH_AUDIENCE`, `AUTH_JWKS_URL` y la caché local no configuran ese authorizer. La aplicación no debe interpretar estos parámetros como un despliegue de recursos AWS: IAM, authorizer, rutas y conectividad se configuran fuera de la biblioteca.
+En Lambda, combinar `runtime-lambda` con la feature del provider (`auth-better-auth-jwt`, `auth-cognito` o `auth-jwt`): la API verifica el token también allí, sin authorizer JWT en API Gateway (ver «AWS HTTP API v2 y Lambda» en [`guides::authentication`](crate::guides::authentication)).
 
 ## PostgreSQL y TLS
 

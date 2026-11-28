@@ -40,6 +40,11 @@ fn startup(provider: Option<&str>) -> String {
 fn missing_and_unknown_providers_fail_closed() {
     assert!(startup(None).contains("AUTH_PROVIDER"));
     assert!(startup(Some("anonymous-fallback")).contains("AUTH_PROVIDER"));
+    // Eliminado en 0.2.0: la API siempre verifica el token (ver CHANGELOG).
+    assert!(
+        startup(Some("aws-gateway"))
+            .contains("AUTH_PROVIDER debe ser better-auth-jwt, cognito o jwt")
+    );
 }
 
 /// Sin `AWS_LAMBDA_RUNTIME_API` ni `WX_RUNTIME`, el runtime es HTTP en cualquier build.
@@ -99,23 +104,6 @@ fn explicit_runtime_overrides_detection() {
 
 #[test]
 fn selected_provider_must_be_compiled_and_configured() {
-    let mut aws = command();
-    aws.env("AUTH_PROVIDER", "aws-gateway")
-        .env("AWS_LAMBDA_RUNTIME_API", "127.0.0.1:9001");
-    let aws = rejected(aws);
-    if cfg!(feature = "auth-aws-gateway") {
-        assert!(aws.contains("AUTH_AWS_API_ID"));
-    } else if cfg!(feature = "runtime-lambda") {
-        assert!(aws.contains("--features auth-aws-gateway"));
-    } else {
-        assert!(aws.contains("--features runtime-lambda"));
-    }
-    let aws = startup(Some("aws-gateway"));
-    if cfg!(feature = "auth-aws-gateway") {
-        assert!(aws.contains("requiere el runtime Lambda"));
-    } else {
-        assert!(aws.contains("--features auth-aws-gateway"));
-    }
     // Cada provider exige su feature y, compilado, su primera variable obligatoria.
     for (provider, feature, compiled, first_variable) in [
         (
@@ -222,19 +210,6 @@ fn jwt_configuration_is_checked_before_jwks_or_database_access() {
         let message = rejected(command);
         assert!(!message.contains("error sending request"));
     }
-}
-
-#[cfg(feature = "auth-aws-gateway")]
-#[test]
-fn aws_configuration_is_checked_without_entering_lambda_runtime() {
-    let mut command = command();
-    command
-        .env("AWS_LAMBDA_RUNTIME_API", "127.0.0.1:9001")
-        .env("AUTH_PROVIDER", "aws-gateway")
-        .env("AUTH_AWS_API_ID", "valid123")
-        .env("AUTH_AWS_ACCOUNT_ID", "not-an-account")
-        .env("AUTH_ISSUER", "https://auth.example.test");
-    assert!(rejected(command).contains("AUTH_AWS_ACCOUNT_ID"));
 }
 
 /// Configuración válida hasta el arranque de métricas, que ocurre antes de conectar.

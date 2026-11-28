@@ -40,7 +40,7 @@ La [evaluación de modelos nuevos](docs/ai/model-evaluation.md) contiene el enca
 | HTTP local + Better Auth | `auth-better-auth-jwt` | `better-auth-jwt` | En esta API, mediante JWKS |
 | HTTP o Lambda + Amazon Cognito | `auth-cognito` | `cognito` | En esta API, mediante el JWKS del user pool |
 | HTTP o Lambda + otro emisor OIDC | `auth-jwt` | `jwt` | En esta API, mediante JWKS (EdDSA, RS256 o ES256) |
-| AWS HTTP API Gateway → Lambda | `auth-aws-gateway` | `aws-gateway` | En el authorizer JWT de API Gateway |
+| AWS HTTP API Gateway → Lambda | `runtime-lambda` + la feature del emisor | El del emisor | En esta API, igual que en HTTP; el gateway no lleva authorizer |
 
 **Se necesitan ambas cosas:** la feature incorpora el provider al binario y `AUTH_PROVIDER` selecciona su configuración al arrancar. El runtime no depende de las features: se usa Lambda cuando existe `AWS_LAMBDA_RUNTIME_API` y servidor HTTP en otro caso. No hay provider por defecto; `cargo run` sin una feature de autenticación no basta para arrancar la aplicación.
 
@@ -192,16 +192,16 @@ Se exportan la duración por ruta y, fuera de Lambda, las peticiones en curso y 
 
 El exportador se elige con `OTEL_METRICS_EXPORTER`, sin cambiar código: `otlp` (por defecto) para cualquier backend OTLP, o `emf` para CloudWatch, que escribe las métricas en stdout en *Embedded Metric Format* y CloudWatch Logs las extrae. Comparativa y estimación de costes: [exportación de métricas](crates/wx-api/docs/metrics-export.md#elegir-exportador).
 
-En Lambda (`--features auth-aws-gateway,otel`) las métricas se exportan al terminar cada invocación, después de entregar la respuesta. Si el destino es CloudWatch, lo más simple es `OTEL_METRICS_EXPORTER=emf`, sin capa ni red. Para otros backends, una capa de collector en la función (`OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`) y `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` si el backend lo admite: ver [Lambda en la guía de exportación](crates/wx-api/docs/metrics-export.md#en-lambda).
+En Lambda (`--features runtime-lambda,auth-better-auth-jwt,otel`) las métricas se exportan al terminar cada invocación, después de entregar la respuesta. Si el destino es CloudWatch, lo más simple es `OTEL_METRICS_EXPORTER=emf`, sin capa ni red. Para otros backends, una capa de collector en la función (`OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`) y `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` si el backend lo admite: ver [Lambda en la guía de exportación](crates/wx-api/docs/metrics-export.md#en-lambda).
 
 Para probarlo en local con [Cargo Lambda](https://www.cargo-lambda.info/) y un collector OTLP en `localhost:4318` (por ejemplo `docker run -p 4318:4318 otel/opentelemetry-collector` con un exportador `debug`):
 
 ```sh
-cargo lambda watch --features auth-aws-gateway,otel -p 9010 \
+cargo lambda watch --features runtime-lambda,auth-better-auth-jwt,otel -p 9010 \
   --env-var DATABASE_URL=postgres://... \
   --env-var CURSOR_HMAC_KEY=... \
-  --env-var AUTH_PROVIDER=aws-gateway \
-  --env-var AUTH_AWS_API_ID=... --env-var AUTH_AWS_ACCOUNT_ID=... --env-var AUTH_ISSUER=... \
+  --env-var AUTH_PROVIDER=better-auth-jwt \
+  --env-var AUTH_ISSUER=... --env-var AUTH_AUDIENCE=... --env-var AUTH_JWKS_URL=... \
   --env-var OTEL_SERVICE_NAME=prueba-axum \
   --env-var OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 curl 'http://127.0.0.1:9010/lambda-url/prueba_axum/users?limit=1'
@@ -222,7 +222,7 @@ curl -H "Authorization: Bearer $ACCESS_TOKEN" http://localhost:3000/me
 
 ## 2. Ejecutar con AWS HTTP API Gateway y Lambda
 
-En este modo la aplicación **no abre un puerto HTTP**: al detectar `AWS_LAMBDA_RUNTIME_API`, que Lambda define siempre, atiende invocaciones (ver [runtime](crates/wx-api/docs/configuration.md#runtime)). API Gateway verifica la credencial y Lambda recibe el contexto del authorizer. El binario no incluye el verificador JWT local ni su cliente JWKS.
+En este modo la aplicación **no abre un puerto HTTP**: al detectar `AWS_LAMBDA_RUNTIME_API`, que Lambda define siempre, atiende invocaciones (ver [runtime](crates/wx-api/docs/configuration.md#runtime)). La API verifica el JWT igual que en local; API Gateway solo reenvía las peticiones, sin authorizer.
 
 ### Compilar y empaquetar
 
@@ -230,28 +230,20 @@ Compilar para el sistema y arquitectura de Lambda, no simplemente para el sistem
 
 ```sh
 cargo lambda build --release --arm64 --output-format zip \
-  --no-default-features --features auth-aws-gateway
+  --no-default-features --features runtime-lambda,auth-better-auth-jwt
 ```
 
-La función debe usar la arquitectura correspondiente y un runtime personalizado compatible, por ejemplo `provided.al2023`. El paquete debe contener el ejecutable `bootstrap`. Cargo Lambda empaqueta el binario; **este repositorio no crea automáticamente la función, API Gateway, permisos IAM ni conectividad de base de datos**.
+Con Cognito, sustituir `auth-better-auth-jwt` por `auth-cognito`. La función debe usar la arquitectura correspondiente y un runtime personalizado compatible, por ejemplo `provided.al2023`. El paquete debe contener el ejecutable `bootstrap`. Cargo Lambda empaqueta el binario; **este repositorio no crea automáticamente la función, API Gateway, permisos IAM ni conectividad de base de datos**.
 
-Para comprobar únicamente la compilación en tu máquina, sin producir necesariamente un artefacto compatible con Lambda:
-
-```sh
-cargo build --release --no-default-features --features auth-aws-gateway
-```
-
-Ejecutar ese binario fuera de Lambda arrancaría el runtime HTTP, y `AUTH_PROVIDER=aws-gateway` lo rechaza porque el contexto del authorizer solo llega en Lambda. Para probarlo en local, usar `cargo lambda watch` como en la sección de métricas.
+Para probarlo en local, usar `cargo lambda watch` como en la sección de métricas.
 
 ### Variables de entorno de la función
 
-Configurar las variables del [modo AWS descrito por wx-api](crates/wx-api/docs/configuration.md#contexto-de-aws-gateway) **en Lambda**, no solo en la terminal de compilación. Seleccionar `AUTH_PROVIDER=aws-gateway` y usar la base, issuer, API ID, cuenta y clave HMAC de esta aplicación. Si la API Gateway ya configura CORS, no definir `CORS_ALLOWED_ORIGINS`.
+Las mismas que en local (`AUTH_PROVIDER` y las variables de su emisor, base de datos y clave HMAC), configuradas **en Lambda**, no solo en la terminal de compilación. Si la API Gateway ya configura CORS, no definir `CORS_ALLOWED_ORIGINS`.
 
 ### Configuración necesaria en AWS
 
-Cumplir las [obligaciones de despliegue del provider AWS](crates/wx-api/docs/authentication.md#aws-http-api-v2-y-lambda): payload v2, authorizer compatible, restricciones IAM y conectividad. En este backend, asignar el authorizer a `GET /me`, `DELETE /me`, `GET /products`, `POST /products`, `DELETE /products/{id}` y `GET /users/{id}/products`. Las rutas públicas no lo exigen.
-
-El JWT EdDSA predeterminado de Better Auth/Neon no es compatible con el authorizer JWT nativo; para mantenerlo, usar el verificador JWT dentro de Lambda (`runtime-lambda,auth-better-auth-jwt`). Con Cognito puede usarse su authorizer nativo (`aws-gateway`) o verificar en la API con `runtime-lambda,auth-cognito`; ver [variables de Cognito](crates/wx-api/docs/configuration.md#amazon-cognito). No se ha validado un despliegue AWS real de esta aplicación.
+Cumplir las [obligaciones de despliegue en Lambda](crates/wx-api/docs/authentication.md#aws-http-api-v2-y-lambda): sin authorizer JWT en las rutas, invocación restringida por IAM, salida hacia el JWKS del emisor y límite de peticiones en el gateway. Las rutas protegidas las decide la API (`CurrentUser`), no el gateway. No se ha validado un despliegue AWS real de esta aplicación.
 
 ## Usuario local y rutas protegidas
 
@@ -339,7 +331,7 @@ La ruta anidada **no concede acceso a productos de otros usuarios**: un UUID de 
 | `401` en `/me` local | JWT del plugin válido, firma, issuer, audience y expiración |
 | `403` en `/me` | Identidad nueva sin los claims `name` y `email` necesarios para crear su perfil |
 | `503` durante autenticación local | No se pudieron actualizar las claves necesarias; revisar JWKS y conectividad |
-| `401` en Lambda | Contexto del authorizer, payload v2, API ID, cuenta e issuer |
+| `401` en Lambda | Las mismas causas que en local; comprobar además que la ruta no tenga un authorizer JWT en API Gateway |
 | Puerto ocupado | Cambiar `PORT` o detener el otro proceso |
 | `503` con `request_timeout` | El handler superó `REQUEST_TIMEOUT_SECONDS`; buscar su `x-request-id` en los logs |
 | `/health/ready` devuelve `503` | PostgreSQL no responde en 2 s; el evento `WARN` indica la causa |

@@ -353,9 +353,9 @@ impl private::Build for Cursors {
 }
 
 impl private::Build for Auth {
-    fn build(context: &Context, _sources: &mut Sources) -> Result<Self, ConfigError> {
+    fn build(_context: &Context, _sources: &mut Sources) -> Result<Self, ConfigError> {
         Ok(Self {
-            configuration: Arc::new(AuthConfiguration::from_env(context.lambda)?),
+            configuration: Arc::new(AuthConfiguration::from_env()?),
             usage: Usage::default(),
         })
     }

@@ -15,7 +15,6 @@ auth-jwt = ["wx-api/auth-jwt"]
 auth-better-auth-jwt = ["auth-jwt", "wx-api/auth-better-auth-jwt"]
 auth-cognito = ["auth-jwt", "wx-api/auth-cognito"]
 runtime-lambda = ["wx-api/runtime-lambda"]
-auth-aws-gateway = ["runtime-lambda", "wx-api/auth-aws-gateway"]
 otel = ["wx-api/otel"]
 
 [dependencies]

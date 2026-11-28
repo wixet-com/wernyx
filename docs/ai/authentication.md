@@ -30,7 +30,7 @@ Eliminar el usuario local no revoca su identidad externa. Un token válido con p
 
 ## Despliegue y pruebas específicas
 
-Si se utiliza `aws-gateway`, asignar el authorizer a todas las operaciones protegidas enumeradas arriba, además de cumplir IAM, contexto v2 y restricciones descritas por el core. La verificación directa Ed25519 en Lambda es una alternativa distinta, no soporte EdDSA añadido al authorizer JWT nativo. No se ha verificado un despliegue real en AWS.
+En Lambda, la API verifica el token con el mismo provider que en local (`runtime-lambda,auth-better-auth-jwt`); API Gateway no lleva authorizer JWT y la protección de las operaciones enumeradas arriba la aplica `CurrentUser`. Cumplir las obligaciones de despliegue de la guía del core (IAM, salida al JWKS, límite de peticiones). No se ha verificado un despliegue real en AWS.
 
 ```sh
 cargo test --all-features
@@ -38,4 +38,4 @@ TEST_DATABASE_URL='postgres://...' cargo test postgres_cursor -- --ignored
 TEST_DATABASE_URL='postgres://...' cargo test postgres_products -- --ignored
 ```
 
-Las pruebas PostgreSQL de módulos crean esquemas aislados y requieren PostgreSQL 18 con permiso `CREATE SCHEMA`. No usar la base de producción. Los tests de arranque comprueban configuración y selección de provider; las pruebas JWT y de conversión AWS pertenecen al crate `wx-api`.
+Las pruebas PostgreSQL de módulos crean esquemas aislados y requieren PostgreSQL 18 con permiso `CREATE SCHEMA`. No usar la base de producción. Los tests de arranque comprueban configuración y selección de provider; las pruebas JWT pertenecen al crate `wx-api`.

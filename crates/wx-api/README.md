@@ -31,7 +31,6 @@ Las features predeterminadas están vacías. Un servicio que declara `.auth()` e
 | `auth-better-auth-jwt` | Preset de Better Auth (EdDSA/Ed25519); incluye `auth-jwt` |
 | `auth-cognito` | Preset de Amazon Cognito (RS256, access o ID tokens); incluye `auth-jwt` |
 | `runtime-lambda` | Añadir el runtime de Lambda; el servidor HTTP sigue disponible y el runtime se elige al arrancar |
-| `auth-aws-gateway` | Consumir contexto JWT verificado del gateway; incluye `runtime-lambda`, sin incorporar el verificador JWT directo |
 
 Las features solo añaden capacidades. `run` usa Lambda cuando existe `AWS_LAMBDA_RUNTIME_API` (o `WX_RUNTIME=lambda`) y servidor HTTP en otro caso (o con `WX_RUNTIME=http`). La aplicación de este workspace conserva esas features y las reenvía a la biblioteca. Para verificar un JWT directamente dentro de Lambda se combina `runtime-lambda` con la feature del verificador. Un provider propio implementa `AuthenticationProvider` y se construye en `build_app`; ver la guía de autenticación.
 

@@ -17,7 +17,7 @@ La frontera HTTP proporciona al caso de uso una identidad confiable y datos de e
 
 ## Perfil opcional
 
-Los providers solo propagan `name` y `email` desde JWT verificado o contexto autenticado del gateway. `AuthProfile::from_claims` (o `AuthProfile::new`) los normaliza con trim y valida antes de entregarlos al resolver; es la única forma de construir un perfil: nombre de 1–100 caracteres sin controles y email válido de hasta 320 caracteres. Si falta alguno, el perfil es `None`; un perfil completo inválido se rechaza.
+Los providers solo propagan `name` y `email` desde un JWT verificado. `AuthProfile::from_claims` (o `AuthProfile::new`) los normaliza con trim y valida antes de entregarlos al resolver; es la única forma de construir un perfil: nombre de 1–100 caracteres sin controles y email válido de hasta 320 caracteres. Si falta alguno, el perfil es `None`; un perfil completo inválido se rechaza.
 
 El perfil no forma parte de la clave externa ni contiene roles o permisos. Un correo firmado no implica correo verificado. El resolver decide si puede crear una cuenta con ese perfil; no debe vincular por email, copiar privilegios ni sobrescribir automáticamente un perfil local existente. Un alta concurrente debe protegerse con integridad y atomicidad en su almacenamiento.
 
@@ -154,16 +154,13 @@ Reglas para un provider propio, las mismas que cumplen los incluidos:
 
 ## AWS HTTP API v2 y Lambda
 
-El provider `aws-gateway` consume `requestContext.authorizer.jwt.claims` preservado por `lambda_http`. Comprueba API ID, cuenta e issuer esperados y obtiene subject/perfil. No decodifica JWT ni confía en `x-user-id`, cabeceras de perfil o un evento JSON de origen no acreditado. No consume authorizers Lambda personalizados ni eventos REST API v1.
-
-El authorizer JWT nativo de HTTP API requiere algoritmos RSA. Sus claves las verifica AWS, no este provider. La alternativa es verificar dentro de Lambda con el verificador JWT: `runtime-lambda,auth-better-auth-jwt` para tokens EdDSA, sin exigir un authorizer JWT nativo incompatible, o `runtime-lambda,auth-cognito` para Cognito sin authorizer.
+En Lambda la API verifica el token igual que fuera de ella: `runtime-lambda` más la feature del verificador (`auth-better-auth-jwt`, `auth-cognito` o `auth-jwt`). API Gateway reenvía la petición sin authorizer JWT: un mismo camino de verificación en todos los runtimes, con las mismas respuestas `401`/`403`, sin la restricción a RSA del authorizer nativo y compatible con MCP, cuyo `401` debe llevar una cabecera `WWW-Authenticate` que el gateway no genera.
 
 Obligaciones del despliegue:
 
-1. Configurar issuer/audience y claves compatibles en el authorizer y asignarlo a las operaciones protegidas correspondientes.
-2. Restringir `lambda:InvokeFunction` al API/cuenta permitidos mediante IAM, `SourceArn` y `SourceAccount`. Las comprobaciones de campos del evento no prueban su procedencia.
-3. No habilitar acceso directo o Function URLs públicas que permitan fabricar eventos con claims.
-4. Preservar el contexto del gateway al adaptar el evento a Axum.
-5. Configurar red, TLS PostgreSQL y secretos independientemente de JWT.
+1. No asignar un authorizer JWT a las rutas: rechazaría peticiones antes de la API, con otro formato de error.
+2. Restringir `lambda:InvokeFunction` al API/cuenta permitidos mediante IAM, `SourceArn` y `SourceAccount`, y no habilitar acceso directo ni Function URLs públicas.
+3. Configurar red, TLS PostgreSQL y secretos independientemente de JWT. La función necesita salida a Internet (o al emisor) para descargar el JWKS en cada arranque en frío.
+4. Limitar peticiones en el gateway (*throttling*) o con WAF: las peticiones sin token también invocan la función.
 
-AWS puede mantener claves JWKS en caché hasta dos horas; prever coexistencia de claves al rotar. Las pruebas locales de conversión de eventos no validan un despliegue real ni sus permisos IAM.
+Las pruebas locales no validan un despliegue real ni sus permisos IAM.

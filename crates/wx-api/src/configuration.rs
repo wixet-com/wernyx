@@ -110,43 +110,14 @@ impl LoggingConfiguration {
 
 /// Provider elegido con `AUTH_PROVIDER` y su configuración, validada sin acceder a la red.
 pub(crate) enum AuthConfiguration {
-    #[cfg(feature = "auth-aws-gateway")]
-    AwsGateway(crate::auth::providers::aws_gateway::AwsGatewayConfig),
     /// `jwt`, `better-auth-jwt` y `cognito`: el mismo verificador con distinta configuración.
     #[cfg(feature = "auth-jwt")]
     Jwt(crate::auth::providers::jwt::JwtConfig),
 }
 
 impl AuthConfiguration {
-    /// `lambda`: si el runtime elegido es Lambda (ver [`Runtime::is_lambda`]).
-    pub fn from_env(_lambda: bool) -> Result<Self, ConfigError> {
+    pub fn from_env() -> Result<Self, ConfigError> {
         match required("AUTH_PROVIDER")?.as_str() {
-            "aws-gateway" => {
-                #[cfg(feature = "auth-aws-gateway")]
-                {
-                    // Fuera de Lambda nunca llega el contexto del authorizer, y las cabeceras
-                    // del cliente (incluidas las de Lambda Web Adapter) no son confiables: todas
-                    // las rutas protegidas responderían 401.
-                    crate::error::ensure_config!(
-                        _lambda,
-                        "AUTH_PROVIDER",
-                        "AUTH_PROVIDER=aws-gateway requiere el runtime Lambda: el contexto del \
-                         authorizer solo llega en invocaciones de Lambda"
-                    );
-                    let config = crate::auth::providers::aws_gateway::AwsGatewayConfig::new(
-                        required("AUTH_AWS_API_ID")?,
-                        required("AUTH_AWS_ACCOUNT_ID")?,
-                        required("AUTH_ISSUER")?,
-                    );
-                    config.validate()?;
-                    Ok(Self::AwsGateway(config))
-                }
-                #[cfg(not(feature = "auth-aws-gateway"))]
-                return Err(ConfigError::of(
-                    "AUTH_PROVIDER",
-                    "El provider requiere compilar con --features auth-aws-gateway",
-                ));
-            }
             "jwt" => {
                 #[cfg(feature = "auth-jwt")]
                 {
@@ -214,7 +185,7 @@ impl AuthConfiguration {
             }
             _ => Err(ConfigError::of(
                 "AUTH_PROVIDER",
-                "AUTH_PROVIDER debe ser better-auth-jwt, cognito, jwt o aws-gateway",
+                "AUTH_PROVIDER debe ser better-auth-jwt, cognito o jwt",
             )),
         }
     }
@@ -232,22 +203,16 @@ impl AuthConfiguration {
         &self,
         _resolver: R,
     ) -> Result<crate::auth::AuthService<R::User>, crate::Error> {
-        #[cfg(any(feature = "auth-aws-gateway", feature = "auth-jwt"))]
+        #[cfg(feature = "auth-jwt")]
         use crate::auth::AuthService;
         match self {
-            #[cfg(feature = "auth-aws-gateway")]
-            Self::AwsGateway(config) => {
-                let provider =
-                    crate::auth::providers::aws_gateway::AwsGatewayProvider::new(config.clone())?;
-                Ok(AuthService::new(provider, _resolver))
-            }
             #[cfg(feature = "auth-jwt")]
             Self::Jwt(config) => {
                 let provider =
                     crate::auth::providers::jwt::JwtProvider::new(config.clone()).await?;
                 Ok(AuthService::new(provider, _resolver))
             }
-            #[cfg(not(any(feature = "auth-aws-gateway", feature = "auth-jwt")))]
+            #[cfg(not(feature = "auth-jwt"))]
             _ => Err(ConfigError::of(
                 "AUTH_PROVIDER",
                 "No hay providers de autenticación compilados",

@@ -15,7 +15,7 @@ La operación pertenece a productos aunque la URL empiece por usuarios. El caso 
 
 Reutiliza el listado propio de `GET /products`, sus filtros, orden y motor de paginación. Ambas URLs comparten cursores para el mismo ámbito efectivo, sin otra consulta ni formato. No delegar entre handlers ni usar el ID del path como propietario sin autorizarlo.
 
-El alias no amplía permisos, no protege automáticamente las operaciones públicas del padre y no obliga a crear POST/DELETE anidados. Mantener su authorizer AWS alineado con OpenAPI si se despliega con ese provider.
+El alias no amplía permisos, no protege automáticamente las operaciones públicas del padre y no obliga a crear POST/DELETE anidados.
 
 ## Ejemplo futuro y evaluación
 

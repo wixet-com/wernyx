@@ -20,7 +20,6 @@ auth-jwt = ["dep:jsonwebtoken", "dep:reqwest"]
 auth-better-auth-jwt = ["auth-jwt"]
 auth-cognito = ["auth-jwt"]
 runtime-lambda = ["dep:lambda_http"]
-auth-aws-gateway = ["runtime-lambda"]
 otel = ["dep:opentelemetry_sdk", "dep:opentelemetry-otlp"]
 # Utilidades para pruebas de aplicaciones (`metrics::testing`); solo en dev-dependencies.
 test-util = ["dep:opentelemetry_sdk", "opentelemetry_sdk/testing"]
