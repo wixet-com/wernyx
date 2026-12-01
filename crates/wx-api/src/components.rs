@@ -28,6 +28,8 @@ use std::{
 use deadpool_postgres::Pool;
 use tracing_subscriber::{Layer, Registry};
 
+#[cfg(feature = "auth-jwt")]
+use crate::auth::providers::jwt::JwtProvider;
 use crate::{
     auth::{AuthService, UserResolver},
     configuration::{AuthConfiguration, required},
@@ -38,14 +40,14 @@ use crate::{
 
 /// Componentes declarados por el `main`. Cada método añade uno y cambia el tipo; declarar dos
 /// veces el mismo no compila.
-pub struct Components<D = (), C = (), A = ()> {
+pub struct Components<D = (), C = (), A = (), M = ()> {
     sources: Sources,
     tracing_layers: Vec<TracingLayer>,
-    marker: Declared<D, C, A>,
+    marker: Declared<D, C, A, M>,
 }
 
 /// Los componentes se construyen en [`crate::run`]; el tipo solo indica cuáles se declararon.
-type Declared<D, C, A> = PhantomData<fn() -> (D, C, A)>;
+type Declared<D, C, A, M> = PhantomData<fn() -> (D, C, A, M)>;
 
 /// Capa de `tracing` añadida por la aplicación.
 pub(crate) type TracingLayer = Box<dyn Layer<Registry> + Send + Sync + 'static>;
@@ -62,8 +64,8 @@ impl Components {
     }
 }
 
-impl<D, C, A> Components<D, C, A> {
-    fn declare<D2, C2, A2>(self) -> Components<D2, C2, A2> {
+impl<D, C, A, M> Components<D, C, A, M> {
+    fn declare<D2, C2, A2, M2>(self) -> Components<D2, C2, A2, M2> {
         Components {
             sources: self.sources,
             tracing_layers: self.tracing_layers,
@@ -108,42 +110,52 @@ impl Default for Components {
     }
 }
 
-impl<C, A> Components<(), C, A> {
+impl<C, A, M> Components<(), C, A, M> {
     /// PostgreSQL con `DATABASE_URL`, `DATABASE_POOL_MAX_SIZE` y
     /// `DATABASE_POOL_TIMEOUT_SECONDS`: [`Resources::pool`].
-    pub fn database(self) -> Components<Database, C, A> {
+    pub fn database(self) -> Components<Database, C, A, M> {
         self.declare()
     }
 
     /// PostgreSQL configurado desde código, sin leer variables de entorno de la base de datos:
     /// [`Resources::pool`]. Se valida al arrancar como [`Components::database`].
-    pub fn database_with(mut self, config: DatabaseConfig) -> Components<Database, C, A> {
+    pub fn database_with(mut self, config: DatabaseConfig) -> Components<Database, C, A, M> {
         self.sources.database = Some(config);
         self.declare()
     }
 }
 
-impl<D, A> Components<D, (), A> {
+impl<D, A, M> Components<D, (), A, M> {
     /// Firma de cursores de paginación con `CURSOR_HMAC_KEY`: [`Resources::cursor_signer`].
-    pub fn cursors(self) -> Components<D, Cursors, A> {
+    pub fn cursors(self) -> Components<D, Cursors, A, M> {
         self.declare()
     }
 
     /// Firma de cursores con una clave obtenida desde código, sin leer `CURSOR_HMAC_KEY`:
     /// [`Resources::cursor_signer`]. La clave sigue las mismas reglas: 32 bytes aleatorios,
     /// compartidos entre instancias y fuera del repositorio y los logs.
-    pub fn cursors_with(mut self, signer: CursorSigner) -> Components<D, Cursors, A> {
+    pub fn cursors_with(mut self, signer: CursorSigner) -> Components<D, Cursors, A, M> {
         self.sources.cursors = Some(signer);
         self.declare()
     }
 }
 
-impl<D, C> Components<D, C, ()> {
+impl<D, C> Components<D, C, (), ()> {
     /// Autenticación con el provider de `AUTH_PROVIDER`: [`Resources::auth_service`].
     ///
     /// Para configurar la autenticación desde código, no declararla: construir el provider en
     /// `build_app` (por ejemplo, `JwtProvider::new(config)`) con `AuthService::new`.
-    pub fn auth(self) -> Components<D, C, Auth> {
+    pub fn auth(self) -> Components<D, C, Auth, ()> {
+        self.declare()
+    }
+}
+
+#[cfg(feature = "mcp")]
+impl<D, C> Components<D, C, Auth, ()> {
+    /// Servidor MCP en `/mcp` con `MCP_RESOURCE_URL`, autorizado con los access tokens OAuth
+    /// del mismo emisor que `.auth()`: [`Resources::mcp`]. Ver
+    /// [`guides::mcp`](crate::guides::mcp).
+    pub fn mcp(self) -> Components<D, C, Auth, Mcp> {
         self.declare()
     }
 }
@@ -151,15 +163,16 @@ impl<D, C> Components<D, C, ()> {
 /// Componentes ya construidos y validados que recibe `build_app`.
 ///
 /// Solo tiene los métodos de lo declarado en [`Components`]: `pool()` existe en
-/// `Resources<Database, _, _>`, `cursor_signer()` en `Resources<_, Cursors, _>` y
-/// `auth_service()` en `Resources<_, _, Auth>`.
-pub struct Resources<D = (), C = (), A = ()> {
+/// `Resources<Database, _, _>`, `cursor_signer()` en `Resources<_, Cursors, _>`,
+/// `auth_service()` en `Resources<_, _, Auth>` y `mcp()` en `Resources<_, _, Auth, Mcp>`.
+pub struct Resources<D = (), C = (), A = (), M = ()> {
     database: D,
     cursors: C,
     auth: A,
+    mcp: M,
 }
 
-impl<C, A> Resources<Database, C, A> {
+impl<C, A, M> Resources<Database, C, A, M> {
     /// Pool de PostgreSQL. [`crate::run`] comprueba la conexión antes de servir, añade la
     /// comprobación a `/health/ready` y lo cierra al parar.
     pub fn pool(&self) -> Pool {
@@ -168,7 +181,7 @@ impl<C, A> Resources<Database, C, A> {
     }
 }
 
-impl<D, A> Resources<D, Cursors, A> {
+impl<D, A, M> Resources<D, Cursors, A, M> {
     /// Firmante de cursores con la clave de `CURSOR_HMAC_KEY`.
     pub fn cursor_signer(&self) -> CursorSigner {
         self.cursors.usage.mark();
@@ -176,7 +189,7 @@ impl<D, A> Resources<D, Cursors, A> {
     }
 }
 
-impl<D, C> Resources<D, C, Auth> {
+impl<D, C, M> Resources<D, C, Auth, M> {
     /// Servicio de autenticación con el provider configurado y el resolver de la aplicación.
     ///
     /// Se pasa al estado de los routers que usan [`crate::auth::CurrentUser`] u
@@ -187,17 +200,45 @@ impl<D, C> Resources<D, C, Auth> {
         resolver: R,
     ) -> Result<AuthService<R::User>, crate::Error> {
         self.auth.usage.mark();
-        self.auth.configuration.build(resolver).await
+        #[cfg(feature = "auth-jwt")]
+        {
+            Ok(AuthService::new(self.auth.jwt_provider().await?, resolver))
+        }
+        #[cfg(not(feature = "auth-jwt"))]
+        {
+            let _ = resolver;
+            match *self.auth.configuration {}
+        }
     }
 }
 
-impl<D: Component, C: Component, A: Component> Resources<D, C, A> {
+#[cfg(feature = "mcp")]
+impl<D, C> Resources<D, C, Auth, Mcp> {
+    /// Servidor MCP con las tools de la aplicación, que se añade con
+    /// [`Application::with_mcp`](crate::Application::with_mcp).
+    ///
+    /// Comparte con [`Resources::auth_service`] el emisor, las claves y el `resolver`: una
+    /// identidad es el mismo usuario local en la API y en MCP. Falla al arrancar si una tool
+    /// no cumple las reglas de [`crate::mcp::Tool`] o si `MCP_RESOURCE_URL` coincide con
+    /// `AUTH_AUDIENCE`.
+    pub async fn mcp<R: UserResolver>(
+        &self,
+        resolver: R,
+        tools: crate::mcp::Tools<R::User>,
+    ) -> Result<crate::mcp::McpServer<R::User>, crate::Error> {
+        self.mcp.usage.mark();
+        crate::mcp::McpServer::from_components(&self.auth, &self.mcp.config, resolver, tools).await
+    }
+}
+
+impl<D: Component, C: Component, A: Component, M: Component> Resources<D, C, A, M> {
     /// Construye lo declarado con la configuración de `sources` o, si no se indicó, del entorno.
     pub(crate) fn build(context: &Context, mut sources: Sources) -> Result<Self, ConfigError> {
         Ok(Self {
             database: D::build(context, &mut sources)?,
             cursors: C::build(context, &mut sources)?,
             auth: A::build(context, &mut sources)?,
+            mcp: M::build(context, &mut sources)?,
         })
     }
 
@@ -207,14 +248,20 @@ impl<D: Component, C: Component, A: Component> Resources<D, C, A> {
             database: self.database.clone(),
             cursors: self.cursors.clone(),
             auth: self.auth.clone(),
+            mcp: self.mcp.clone(),
         }
     }
 
     pub(crate) fn names(&self) -> Vec<&'static str> {
-        [self.database.name(), self.cursors.name(), self.auth.name()]
-            .into_iter()
-            .flatten()
-            .collect()
+        [
+            self.database.name(),
+            self.cursors.name(),
+            self.auth.name(),
+            self.mcp.name(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     /// Nombres de los componentes declarados que `build_app` no pidió.
@@ -223,6 +270,7 @@ impl<D: Component, C: Component, A: Component> Resources<D, C, A> {
             (self.database.name(), self.database.used()),
             (self.cursors.name(), self.cursors.used()),
             (self.auth.name(), self.auth.used()),
+            (self.mcp.name(), self.mcp.used()),
         ]
         .into_iter()
         .filter_map(|(name, used)| name.filter(|_| !used))
@@ -252,17 +300,49 @@ pub struct Cursors {
 #[derive(Clone)]
 pub struct Auth {
     configuration: Arc<AuthConfiguration>,
+    /// Verificador construido la primera vez que se pide: lo comparten la API y MCP, con una
+    /// sola descarga y caché del JWKS.
+    #[cfg(feature = "auth-jwt")]
+    provider: Arc<tokio::sync::OnceCell<JwtProvider>>,
     usage: Usage,
 }
 
-/// Componente que puede declararse en [`Components`]: [`Database`], [`Cursors`], [`Auth`] o
-/// `()` (no declarado). Sellado: no puede implementarse fuera de `wx_api`.
+impl Auth {
+    #[cfg(feature = "auth-jwt")]
+    pub(crate) async fn jwt_provider(&self) -> Result<JwtProvider, crate::Error> {
+        let AuthConfiguration::Jwt(config) = &*self.configuration;
+        self.provider
+            .get_or_try_init(|| JwtProvider::new(config.clone()))
+            .await
+            .cloned()
+    }
+
+    /// Sin `auth-jwt` no hay ningún provider configurable: el `match` vacío lo demuestra.
+    #[cfg(all(feature = "mcp", not(feature = "auth-jwt")))]
+    pub(crate) fn configuration(&self) -> &AuthConfiguration {
+        &self.configuration
+    }
+}
+
+/// Servidor MCP con `MCP_RESOURCE_URL`; ver [`Components::mcp`].
+#[cfg(feature = "mcp")]
+#[derive(Clone)]
+pub struct Mcp {
+    config: Arc<crate::mcp::McpConfig>,
+    usage: Usage,
+}
+
+/// Componente que puede declararse en [`Components`]: [`Database`], [`Cursors`], [`Auth`],
+/// `Mcp` (feature `mcp`) o `()` (no declarado). Sellado: no puede implementarse fuera de
+/// `wx_api`.
 pub trait Component: private::Build {}
 
 impl Component for () {}
 impl Component for Database {}
 impl Component for Cursors {}
 impl Component for Auth {}
+#[cfg(feature = "mcp")]
+impl Component for Mcp {}
 
 pub(crate) use private::{Context, Sources};
 
@@ -276,6 +356,10 @@ mod private {
     pub struct Sources {
         pub(crate) database: Option<DatabaseConfig>,
         pub(crate) cursors: Option<CursorSigner>,
+        /// `AUTH_AUDIENCE` de los tokens de la API, que `Mcp` (declarado después de `Auth`)
+        /// comprueba que sea distinta de su recurso antes de acceder a la red.
+        #[cfg(all(feature = "mcp", feature = "auth-jwt"))]
+        pub(crate) api_audience: Option<String>,
     }
 
     /// Datos del arranque que necesitan los componentes. El módulo es privado: fuera del crate
@@ -354,13 +438,48 @@ impl private::Build for Cursors {
 
 impl private::Build for Auth {
     fn build(_context: &Context, _sources: &mut Sources) -> Result<Self, ConfigError> {
+        let configuration = AuthConfiguration::from_env()?;
+        #[cfg(all(feature = "mcp", feature = "auth-jwt"))]
+        {
+            let AuthConfiguration::Jwt(jwt) = &configuration;
+            if let crate::auth::providers::jwt::Audience::Aud(audience) = &jwt.audience {
+                _sources.api_audience = Some(audience.clone());
+            }
+        }
         Ok(Self {
-            configuration: Arc::new(AuthConfiguration::from_env()?),
+            configuration: Arc::new(configuration),
+            #[cfg(feature = "auth-jwt")]
+            provider: Arc::default(),
             usage: Usage::default(),
         })
     }
     fn name(&self) -> Option<&'static str> {
         Some("auth")
+    }
+    fn used(&self) -> bool {
+        self.usage.get()
+    }
+}
+
+#[cfg(feature = "mcp")]
+impl private::Build for Mcp {
+    fn build(_context: &Context, _sources: &mut Sources) -> Result<Self, ConfigError> {
+        let config = crate::mcp::McpConfig::from_env()?;
+        #[cfg(feature = "auth-jwt")]
+        if _sources.api_audience.as_deref() == Some(config.resource.as_str()) {
+            return Err(ConfigError::of(
+                "MCP_RESOURCE_URL",
+                "MCP_RESOURCE_URL y AUTH_AUDIENCE deben ser distintos: los tokens de la API y \
+                 los de MCP no son intercambiables",
+            ));
+        }
+        Ok(Self {
+            config: Arc::new(config),
+            usage: Usage::default(),
+        })
+    }
+    fn name(&self) -> Option<&'static str> {
+        Some("mcp")
     }
     fn used(&self) -> bool {
         self.usage.get()
@@ -393,10 +512,11 @@ mod tests {
 
     #[test]
     fn components_not_declared_are_not_listed_or_reported() {
-        let resources = Resources::<(), (), ()> {
+        let resources = Resources::<(), (), (), ()> {
             database: (),
             cursors: (),
             auth: (),
+            mcp: (),
         };
         assert!(resources.names().is_empty());
         assert!(resources.unused().is_empty());
@@ -449,6 +569,7 @@ mod tests {
             database: (),
             cursors: cursors(),
             auth: (),
+            mcp: (),
         };
         let observer = resources.observer();
         assert_eq!(observer.names(), ["cursors"]);

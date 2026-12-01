@@ -180,7 +180,8 @@ pub trait UserResolver: Send + Sync + 'static {
 
 type AuthFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Option<AuthIdentity>, ApiError>> + Send + 'a>>;
-type ResolveFuture<'a, U> = Pin<Box<dyn Future<Output = anyhow::Result<Option<U>>> + Send + 'a>>;
+pub(crate) type ResolveFuture<'a, U> =
+    Pin<Box<dyn Future<Output = anyhow::Result<Option<U>>> + Send + 'a>>;
 
 trait ProviderAdapter: Send + Sync {
     fn authenticate<'a>(&'a self, parts: &'a Parts) -> AuthFuture<'a>;
@@ -192,7 +193,7 @@ impl<P: AuthenticationProvider> ProviderAdapter for P {
     }
 }
 
-trait ResolverAdapter<U>: Send + Sync {
+pub(crate) trait ResolverAdapter<U>: Send + Sync {
     fn resolve<'a>(&'a self, identity: &'a AuthIdentity) -> ResolveFuture<'a, U>;
 }
 

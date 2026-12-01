@@ -26,6 +26,11 @@ Se publicará como 0.2.0.
 - Reexportación `wx_api::anyhow`, el transporte de los errores técnicos de la aplicación.
 - El log «Error interno» incluye el campo `backtrace` cuando se capturó (`RUST_LIB_BACKTRACE=1` o `RUST_BACKTRACE=1`).
 - MSRV declarada: Rust 1.89 (`rust-version`).
+- Servidor MCP con autorización OAuth (feature `mcp`, módulo `wx_api::mcp`, guía `guides::mcp`): `Components::mcp()` (después de `.auth()`, con `MCP_RESOURCE_URL` obligatoria), `Resources::mcp(resolver, tools)` → `McpServer`, `Application::with_mcp`, y `Tool::read_only`, `Tools`, `NoInput` y `READ_SCOPE` para definir tools. Sirve `POST /mcp` (Streamable HTTP sin sesiones, protocolos 2024-11-05 a 2026-07-28) y los metadatos RFC 9728 en `/.well-known/oauth-protected-resource[/mcp]`. Solo acepta access tokens `at+jwt` del emisor de `.auth()` con `aud` igual a `MCP_RESOURCE_URL`, scope `mcp:read` y un usuario como `sub`, hidratado con el mismo `UserResolver`; comprueba `Host` y `Origin`.
+- `mcp::testing` (features `mcp` y `test-util`): `McpTestClient` prueba las tools a través del servidor completo sustituyendo solo la verificación del token.
+- Métrica del core `mcp.server.operation.duration` (con `.mcp()`): duración de cada `tools/call` por tool y resultado.
+- Reexportación `wx_api::schemars` (feature `mcp`), para los esquemas de entrada y salida de las tools.
+- `Components` y `Resources` tienen un cuarto parámetro de tipo, `M` (MCP), con `()` por defecto: `Resources<Database, Cursors, Auth>` sigue siendo válido.
 
 ### Cambiado
 
@@ -36,6 +41,8 @@ Se publicará como 0.2.0.
 - **(incompatible)** `AuthIdentity` y `AuthProfile` son `#[non_exhaustive]` y ya no se construyen con literales: usar `AuthIdentity::new` y `AuthProfile::new` / `from_claims`. `AuthProfile` ya no implementa `Deserialize`.
 - **(incompatible)** `#[non_exhaustive]` en `ApiError`, `ApplicationError`, `PaginationError`, `Audience`, `ApiErrorResponse`, `ValidationIssue` y `CursorPage`, para poder añadir variantes o campos sin romper. Migrar: añadir `_ =>` a los `match` exhaustivos sobre esos enums y construir `AwsGatewayConfig` con `new`. `CursorPage` lo construye `PageQuery`.
 - El JWKS ignora las claves para otros fines (otro `kty`, `alg` o curva, `use` distinto de `sig`, `key_ops` sin `verify`) en lugar de rechazar el conjunto completo. Una clave aplicable mal formada o débil sigue invalidándolo.
+- CORS admite además las cabeceras `mcp-protocol-version`, `mcp-method` y `mcp-name`, y expone `www-authenticate`.
+- Las respuestas `401` incluyen `WWW-Authenticate: Bearer` (RFC 6750).
 - Con el runtime Lambda no se registran las métricas de estado (`http.server.active_requests` y las del pool).
 - **(incompatible)** `run` devuelve `Result<(), wx_api::Error>` en lugar de `anyhow::Result<()>`. Migrar: `async fn main() -> Result<(), wx_api::Error>`; si el `main` hace otras operaciones con `anyhow`, envolverlas con `.map_err(wx_api::Error::Application)`, o mantener `anyhow::Result<()>` y usar `wx_api::run(...).await?; Ok(())`. `build_app` sigue devolviendo `anyhow::Result<Application>`.
 - **(incompatible)** Los constructores y validaciones de configuración devuelven errores tipados: `ConfigError` en `CursorSigner::from_base64`, `DatabaseConfig::create_pool`, `JwtConfig::validate`, `JwtConfig::cognito` y `JwtAlgorithm::from_str`; `wx_api::Error` en `JwtProvider::new`, `Resources::auth_service` y `database::check_connection`. Migrar: con `?` en una función `anyhow::Result` no hay que cambiar nada; un `match` sobre el error usa las variantes nuevas.

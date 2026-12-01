@@ -19,7 +19,7 @@ wx_api::run(Components::new().database().cursors().auth(), bootstrap::build_app)
 
 `run` devuelve [`wx_api::Error`](docs/errors.md), que el `main` puede devolver tal cual (`async fn main() -> Result<(), wx_api::Error>`). Su `build_app` recibe `Resources<Database, Cursors, Auth>` y devuelve `anyhow::Result<Application>`; si pide un componente no declarado, no compila. `resources.auth_service(resolver).await?` construye el servicio de autenticación configurado con el resolver propio, que se guarda en el estado de los routers protegidos. `Application::new(router, openapi)` recibe la composición; `into_router()` permite probarla sin abrir un listener.
 
-Los crates cuyos tipos aparecen en la API pública se reexportan: `wx_api::axum`, `utoipa`, `validator`, `uuid`, `deadpool_postgres`, `tokio_postgres`, `opentelemetry`, `tracing_subscriber` y `anyhow`. Axum se importa desde `wx_api::axum`. utoipa y validator se declaran además como dependencias directas porque sus derives las necesitan, siempre con la misma versión que `wx-api`. Subir la versión mayor de un crate reexportado es un cambio incompatible de `wx-api`. Ver [Estructura y composición](docs/application-structure.md), «Dependencias de la API pública».
+Los crates cuyos tipos aparecen en la API pública se reexportan: `wx_api::axum`, `utoipa`, `validator`, `uuid`, `deadpool_postgres`, `tokio_postgres`, `opentelemetry`, `tracing_subscriber` y `anyhow`, y `schemars` con la feature `mcp`. Axum se importa desde `wx_api::axum`. utoipa, validator y schemars se declaran además como dependencias directas porque sus derives las necesitan, siempre con la misma versión que `wx-api`. Subir la versión mayor de un crate reexportado es un cambio incompatible de `wx-api`. Ver [Estructura y composición](docs/application-structure.md), «Dependencias de la API pública».
 
 ## Features
 
@@ -31,6 +31,7 @@ Las features predeterminadas están vacías. Un servicio que declara `.auth()` e
 | `auth-better-auth-jwt` | Preset de Better Auth (EdDSA/Ed25519); incluye `auth-jwt` |
 | `auth-cognito` | Preset de Amazon Cognito (RS256, access o ID tokens); incluye `auth-jwt` |
 | `runtime-lambda` | Añadir el runtime de Lambda; el servidor HTTP sigue disponible y el runtime se elige al arrancar |
+| `mcp` | Servidor MCP en `/mcp` con autorización OAuth y tools de solo lectura; requiere un verificador JWT compilado |
 
 Las features solo añaden capacidades. `run` usa Lambda cuando existe `AWS_LAMBDA_RUNTIME_API` (o `WX_RUNTIME=lambda`) y servidor HTTP en otro caso (o con `WX_RUNTIME=http`). La aplicación de este workspace conserva esas features y las reenvía a la biblioteca. Para verificar un JWT directamente dentro de Lambda se combina `runtime-lambda` con la feature del verificador. Un provider propio implementa `AuthenticationProvider` y se construye en `build_app`; ver la guía de autenticación.
 
@@ -43,6 +44,7 @@ La documentación canónica de la biblioteca está dentro del paquete:
 - [Autenticación e identidad](docs/authentication.md).
 - [Paginación y cursores HMAC](docs/pagination.md).
 - [Estructura y composición de aplicaciones](docs/application-structure.md).
+- [Servidor MCP con OAuth](docs/mcp.md).
 - [Ejemplo mínimo compilable](examples/minimal.rs).
 - Ejemplos ejecutables con [Better Auth](examples/better_auth.rs) y [Amazon Cognito](examples/cognito.rs): configuración del emisor, variables, obtención del token y petición.
 
@@ -71,7 +73,7 @@ El contrato no es solo la API de Rust. Es incompatible:
 | Variables de entorno | Renombrar una variable, volverla obligatoria o cambiar su valor por defecto |
 | HTTP | Cambiar el JSON de error, un `code` o un código de estado |
 | Métricas | Renombrar una métrica o un atributo (rompe dashboards y alarmas) |
-| Crates reexportados | Subir la versión mayor (o la menor en `0.x`) de `axum`, `utoipa`, `validator`, `uuid`, `deadpool_postgres`, `tokio_postgres`, `opentelemetry`, `tracing_subscriber` o `anyhow` |
+| Crates reexportados | Subir la versión mayor (o la menor en `0.x`) de `axum`, `utoipa`, `validator`, `uuid`, `deadpool_postgres`, `tokio_postgres`, `opentelemetry`, `tracing_subscriber`, `anyhow` o `schemars` (con `mcp`) |
 | MSRV | Subir `rust-version` |
 
 Los enums y structs que pueden crecer (errores, DTO de salida, configuraciones) son `#[non_exhaustive]`: añadirles variantes o campos no rompe. Los conjuntos cerrados (`SortDirection`, `Isolation`, `CognitoTokenUse`) y los extractores que se desestructuran (`CurrentUser(user)`, `ValidatedJson(input)`) no lo son.

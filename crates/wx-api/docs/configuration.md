@@ -11,7 +11,8 @@ Las features predeterminadas están vacías. Cada aplicación declara las que ne
 | `auth-cognito` | Preset de Amazon Cognito (`AUTH_PROVIDER=cognito`, RS256). Incluye `auth-jwt` |
 | `runtime-lambda` | Añade el runtime de AWS Lambda. El servidor HTTP sigue compilado; cuál se usa se decide al arrancar (ver [Runtime](#runtime)) |
 | `otel` | SDK de OpenTelemetry y exportadores de métricas OTLP/HTTP o CloudWatch EMF (`OTEL_METRICS_EXPORTER`); ver [`guides::metrics`](crate::guides::metrics) y [`guides::metrics_export`](crate::guides::metrics_export). En Lambda exporta además al terminar cada invocación |
-| `test-util` | Utilidades para pruebas de la aplicación ([`metrics::testing`](crate::metrics::testing)). Solo en `[dev-dependencies]` |
+| `mcp` | Servidor MCP en `/mcp` con autorización OAuth (`.mcp()`, `MCP_RESOURCE_URL`); ver [`guides::mcp`](crate::guides::mcp). Necesita un verificador JWT compilado para servir peticiones, pero no lo activa |
+| `test-util` | Utilidades para pruebas de la aplicación ([`metrics::testing`](crate::metrics::testing) y, con `mcp`, [`mcp::testing`](crate::mcp::testing)). Solo en `[dev-dependencies]` |
 
 El provider se selecciona con `AUTH_PROVIDER`. Debe existir, ser válido y estar compilado; no hay fallback. Compilar varios providers no hace que se prueben alternativamente.
 
@@ -50,6 +51,7 @@ Un binario con `runtime-lambda` funciona en ambos sitios. Tener los dos runtimes
 | `DATABASE_POOL_TIMEOUT_SECONDS` | Con `.database()`: espera máxima por una conexión libre, 5 por defecto, rango 1–60. Agotada, la operación falla con un error interno en lugar de esperar al límite de la petición |
 | `CURSOR_HMAC_KEY` | Obligatoria si declara `.cursors()`; 32 bytes aleatorios codificados en Base64 estándar, persistentes y sin valor por defecto |
 | `AUTH_PROVIDER` | Obligatoria si declara `.auth()`: `better-auth-jwt`, `cognito` o `jwt` |
+| `MCP_RESOURCE_URL` | Obligatoria si declara `.mcp()`: URL pública exacta y canónica de `/mcp`, distinta de `AUTH_AUDIENCE`; ver [`guides::mcp`](crate::guides::mcp) |
 | `WX_RUNTIME` | Opcional: `http` o `lambda`. Sin definir, se detecta; ver [Runtime](#runtime) |
 | `PORT` | Solo HTTP: 3000 por defecto, entero 1–65535; inválido impide el arranque. Lambda lo ignora |
 | `LOG_FORMAT` | `json` (por defecto) o `text`; cualquier otro valor impide el arranque |
@@ -104,8 +106,8 @@ Desactivado por defecto: sin `CORS_ALLOWED_ORIGINS`, la API no añade cabeceras 
 |---|---|
 | `Access-Control-Allow-Origin` | El origen recibido, si está en la lista; `Vary: origin` |
 | `Access-Control-Allow-Methods` | `GET, POST, PUT, PATCH, DELETE` |
-| `Access-Control-Allow-Headers` | `authorization, content-type, x-request-id` |
-| `Access-Control-Expose-Headers` | `x-request-id` |
+| `Access-Control-Allow-Headers` | `authorization, content-type, x-request-id, mcp-protocol-version, mcp-method, mcp-name` |
+| `Access-Control-Expose-Headers` | `x-request-id, www-authenticate` (el reto OAuth de un `401`, necesario para que un cliente MCP en el navegador inicie el login) |
 | `Access-Control-Max-Age` | 600 s |
 
 No se envía `Access-Control-Allow-Credentials`: la autenticación usa `Authorization: Bearer`, no cookies. Si un gateway (por ejemplo, la configuración CORS de API Gateway HTTP API) ya gestiona CORS, no definir la variable: configurarlo en un solo sitio evita cabeceras duplicadas o contradictorias.

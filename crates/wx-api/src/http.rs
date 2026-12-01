@@ -100,8 +100,10 @@ impl From<crate::application::ApplicationError> for ApiError {
     }
 }
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
+impl ApiError {
+    /// Estado y cuerpo públicos. Registra aquí los errores internos, sin exponer su detalle:
+    /// lo comparten las respuestas HTTP y los errores de las tools MCP.
+    pub(crate) fn into_parts(self) -> (StatusCode, ApiErrorResponse) {
         let (status, code, message, errors) = match self {
             Self::NotFound => (
                 StatusCode::NOT_FOUND,
@@ -149,7 +151,7 @@ impl IntoResponse for ApiError {
             }
             Self::Internal(error) => {
                 log_internal_error(&error);
-                return internal_error_response();
+                return (StatusCode::INTERNAL_SERVER_ERROR, internal_error_body());
             }
             Self::Validation(errors) => {
                 let mut fields = BTreeMap::new();
@@ -189,15 +191,21 @@ impl IntoResponse for ApiError {
                 None,
             ),
         };
-        let mut response = (
+        (
             status,
-            Json(ApiErrorResponse {
+            ApiErrorResponse {
                 code: code.into(),
                 message: message.into(),
                 errors,
-            }),
+            },
         )
-            .into_response();
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, body) = self.into_parts();
+        let mut response = (status, Json(body)).into_response();
         if matches!(status, StatusCode::UNAUTHORIZED) {
             response.headers_mut().insert(
                 axum::http::header::WWW_AUTHENTICATE,
@@ -228,13 +236,17 @@ fn log_internal_error(error: &anyhow::Error) {
 pub(crate) fn internal_error_response() -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(ApiErrorResponse {
-            code: "internal_error".into(),
-            message: "No se pudo completar la operación".into(),
-            errors: None,
-        }),
+        Json(internal_error_body()),
     )
         .into_response()
+}
+
+fn internal_error_body() -> ApiErrorResponse {
+    ApiErrorResponse {
+        code: "internal_error".into(),
+        message: "No se pudo completar la operación".into(),
+        errors: None,
+    }
 }
 
 fn collect_validation_errors(

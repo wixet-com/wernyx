@@ -7,6 +7,8 @@ pub mod error;
 pub mod guides;
 pub mod http;
 pub mod input;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 pub mod metrics;
 pub mod observability;
 pub mod pagination;
@@ -35,6 +37,10 @@ pub use deadpool_postgres;
 /// API de OpenTelemetry usada por el core, para registrar métricas de negocio sin
 /// depender de otra versión. Ver [`metrics`].
 pub use opentelemetry;
+/// Esquemas JSON de las tools MCP: la entrada y la salida de [`mcp::Tool`] implementan su
+/// `JsonSchema`. El derive necesita además la dependencia directa, con la misma versión.
+#[cfg(feature = "mcp")]
+pub use schemars;
 /// Cliente PostgreSQL: el error de [`database::violated_constraint`]; base de `deadpool_postgres`.
 pub use tokio_postgres;
 /// Subscriber de `tracing`: las capas de [`Components::tracing_layer`] implementan su
@@ -73,11 +79,27 @@ use self::{
 pub struct Application {
     router: Router,
     openapi: OpenApi,
+    #[cfg(feature = "mcp")]
+    mcp: Option<mcp::Mount>,
 }
 
 impl Application {
     pub fn new(router: Router, openapi: OpenApi) -> Self {
-        Self { router, openapi }
+        Self {
+            router,
+            openapi,
+            #[cfg(feature = "mcp")]
+            mcp: None,
+        }
+    }
+
+    /// Sirve `server` en `/mcp`, con sus metadatos OAuth en
+    /// `/.well-known/oauth-protected-resource`. Las rutas MCP pasan por las mismas capas
+    /// comunes que la API y no aparecen en OpenAPI. Ver [`guides::mcp`].
+    #[cfg(feature = "mcp")]
+    pub fn with_mcp<U: auth::AuthenticatedUser>(mut self, server: mcp::McpServer<U>) -> Self {
+        self.mcp = Some(server.into_mount());
+        self
     }
 
     /// Build the complete HTTP router without opening a listener (e.g. for tests).
@@ -95,10 +117,16 @@ impl Application {
         readiness: Option<Option<Pool>>,
         meter: &opentelemetry::metrics::Meter,
     ) -> Router {
+        let openapi = self.openapi;
         let router = self.router.route(
             "/openapi.json",
-            get(move || async move { axum::Json(self.openapi) }),
+            get(move || async move { axum::Json(openapi) }),
         );
+        #[cfg(feature = "mcp")]
+        let router = match self.mcp {
+            Some(mount) => router.merge(mount(http.cors_origins.as_deref().unwrap_or_default())),
+            None => router,
+        };
         // Las capas solo afectan a las rutas ya registradas: las sondas de salud quedan
         // fuera de las trazas por petición y del límite de tiempo general.
         let router =
@@ -116,15 +144,16 @@ impl Application {
 /// componentes de `components` e instala el proveedor de métricas. Con [`components::Database`]
 /// comprueba además la conexión antes de servir. Sirve HTTP o atiende invocaciones de Lambda
 /// según el entorno; ver [`guides::components`] y [`guides::configuration`].
-pub async fn run<D, C, A, F, Fut>(
-    components: Components<D, C, A>,
+pub async fn run<D, C, A, M, F, Fut>(
+    components: Components<D, C, A, M>,
     build_app: F,
 ) -> Result<(), Error>
 where
     D: Component,
     C: Component,
     A: Component,
-    F: FnOnce(Resources<D, C, A>) -> Fut,
+    M: Component,
+    F: FnOnce(Resources<D, C, A, M>) -> Fut,
     Fut: Future<Output = anyhow::Result<Application>>,
 {
     let (sources, tracing_layers) = components.into_parts();
@@ -132,7 +161,7 @@ where
     let runtime = Runtime::from_env()?;
     tracing::info!(runtime = runtime.name(), "Runtime seleccionado");
 
-    let resources = Resources::<D, C, A>::build(
+    let resources = Resources::<D, C, A, M>::build(
         &Context {
             lambda: runtime.is_lambda(),
         },

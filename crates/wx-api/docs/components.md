@@ -7,6 +7,7 @@ El `main` declara qué infraestructura usa el servicio y `build_app` recibe solo
 | `.database()` | `DATABASE_URL` (y opcionales `DATABASE_POOL_MAX_SIZE`, `DATABASE_POOL_TIMEOUT_SECONDS`) | `resources.pool()` → `Pool` | Comprueba la conexión antes de servir, añade `SELECT 1` a `/health/ready`, registra las métricas del pool (fuera de Lambda) y lo cierra al parar |
 | `.cursors()` | `CURSOR_HMAC_KEY` | `resources.cursor_signer()` → `CursorSigner` | — |
 | `.auth()` | `AUTH_PROVIDER` y las del provider | `resources.auth_service(resolver).await?` → `AuthService<U>` | — |
+| `.mcp()` (feature `mcp`, después de `.auth()`) | `MCP_RESOURCE_URL` | `resources.mcp(resolver, tools).await?` → `McpServer<U>`, que se monta con `Application::with_mcp` | Sirve `/mcp` y los metadatos OAuth del recurso; ver [`guides::mcp`](crate::guides::mcp) |
 
 Lo no declarado no existe: no se leen sus variables ni se conecta a nada. Sin `.database()`, `/health/ready` responde `200` porque no hay dependencias que comprobar.
 

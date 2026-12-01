@@ -40,11 +40,13 @@ Siguen las convenciones semánticas de OpenTelemetry:
 | `db.client.connection.count` | UpDownCounter observable | `db.client.connection.state` (`idle`/`used`), `db.client.connection.pool.name` |
 | `db.client.connection.max` | UpDownCounter observable | `db.client.connection.pool.name` |
 | `db.client.connection.pending_requests` | UpDownCounter observable | `db.client.connection.pool.name` |
+| `mcp.server.operation.duration` (s) | Histograma | Solo con `.mcp()`: `mcp.method.name` (`tools/call`), `gen_ai.tool.name` (una tool registrada), `error.type` si falla (`invalid_arguments`, `validation_error`, `not_found`, `forbidden`, `conflict`, `invalid_cursor`, `service_unavailable`, `internal_error`) |
 
 - `http.route` es la plantilla de Axum (`/users/{id}`), nunca la ruta concreta. Las rutas desconocidas (`404` sin plantilla) omiten el atributo.
 - Los métodos no estándar se agrupan como `_OTHER`.
 - Las métricas incluyen los `500` por pánico y los `503` por límite de tiempo. Una petición cancelada por el cliente deja de contar como activa, pero no registra duración.
 - Las sondas `/health` y los preflight CORS no se miden.
+- Cada llamada a una tool MCP cuenta en `http.server.request.duration` (`POST /mcp`) y en `mcp.server.operation.duration`, que distingue la tool y el resultado de negocio: un error de una tool responde HTTP `200` con `isError`. Las tools desconocidas no se registran, porque su nombre lo elige el cliente.
 - Los buckets del histograma son los recomendados: 5 ms a 10 s.
 - En el runtime Lambda solo se registra `http.server.request.duration`. Las métricas de estado (peticiones en curso y pool) no aportan en Lambda: el envío ocurre después de responder, cuando no hay peticiones en curso, y cada entorno tiene un pool propio de vida corta. Solo añadirían líneas de log y métricas facturadas en cada invocación.
 

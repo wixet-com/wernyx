@@ -18,6 +18,15 @@ Esta nota describe exclusivamente el resolver y las rutas de este backend.
 
 Los handlers convierten identidad/DTO en datos del caso de uso; no pasan `CurrentUser` ni `ApiError` a la aplicación. El propietario SQL viene siempre del UUID local hidratado, nunca del body/query. Un producto ajeno o inexistente devuelve el mismo `404`. El núcleo no impone esta autorización: la implementa el módulo de productos.
 
+## MCP
+
+`main` declara `.mcp()` después de `.auth()` y `build_app` pasa a `resources.mcp(...)` el mismo `PostgresUserRepository` como resolver, con las tools de `users::mcp::tools`. El servidor se monta con `Application::with_mcp`. Toda la autorización (reto OAuth, audiencia `MCP_RESOURCE_URL`, scope `mcp:read`, `Host`/`Origin`, usuario local) la hace `wx_api`; ver [`wx_api::guides::mcp`](../../crates/wx-api/docs/mcp.md).
+
+- Tool `whoami` (`users/features/whoami.rs`): llama a `UseCases::me` con el usuario del token, como `GET /me`. Sin argumentos.
+- Fase 2 prevista: `search_products` y `get_product`, limitadas al propietario con el mismo SQL que la API.
+- Better Auth debe actuar además como servidor OAuth (`oauthProvider`, `jwt` con `issuer` igual a `AUTH_ISSUER`, `cimd`, `MCP_RESOURCE_URL` en `resources`, scope `mcp:read` y `name`/`email` en el access token para el alta). La receta está en la guía del core.
+- Las pruebas de `users/features/mod.rs` usan `wx_api::mcp::testing::McpTestClient` con el repositorio simulado.
+
 ## Resolver, alta y ciclo de vida
 
 El esquema define email, issuer/subject y su restricción única. Las filas sin issuer/subject quedan sin vínculo y el CRUD público no permite asignar identidades externas.

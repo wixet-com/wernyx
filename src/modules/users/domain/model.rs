@@ -1,3 +1,4 @@
+use schemars::JsonSchema;
 use serde::Serialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -22,8 +23,9 @@ pub struct NewUser {
     pub last_name: String,
 }
 
-/// Usuario local hidratado. Independiente de claims, JWT y de las ACL de negocio.
-#[derive(Debug, Clone, Serialize, ToSchema)]
+/// Usuario local hidratado. Independiente de claims, JWT y de las ACL de negocio. Es también
+/// la salida de `/me` y de la tool MCP `whoami`.
+#[derive(Debug, Clone, Serialize, ToSchema, JsonSchema)]
 pub struct AppUser {
     pub id: Uuid,
     pub email: String,

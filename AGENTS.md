@@ -108,6 +108,16 @@
 - Un provider propio implementa `AuthenticationProvider` y se construye en `build_app` con `AuthService::new`, sin declarar `.auth()`. Usa `bearer_token`, `AuthIdentity::new` y `AuthProfile::from_claims`, un issuer propio estable, `Ok(None)` solo sin credencial, `Unauthorized` para credenciales inválidas y `AuthenticationUnavailable` para fallos de dependencias (ver `wx_api::guides::authentication`).
 - No registrar tokens, secretos ni cabeceras de credencial. Mantener `401`, `403`, `500` y `503` diferenciados y sin detalles sensibles. Un handler sin extractor de identidad es público; mantener alineada su declaración de seguridad en OpenAPI. `/me` es el ejemplo protegido; los CRUD existentes no cambian su política pública.
 
+## MCP
+
+- Consultar `wx_api::guides::mcp` (`crates/wx-api/docs/mcp.md`) antes de añadir o modificar tools. La autorización MCP (reto OAuth, audiencia `MCP_RESOURCE_URL`, scope, `Host`/`Origin`, usuario local) la hace `wx_api`: no reimplementarla, no añadir rutas MCP propias ni otro verificador de tokens.
+- Diseñar pocas tools completas para un agente («buscar/filtrar», «obtener detalle»), no una por endpoint REST. Solo `Tool::read_only`; cualquier tool que escriba exige acordarlo antes.
+- Cada tool vive en `features/<operacion>.rs` con su DTO de entrada y llama a un método de `UseCases`, como un handler; nunca al repositorio. `<módulo>/mcp.rs` solo compone las tools del módulo y bootstrap las pasa a `resources.mcp(...)` con el mismo resolver que `auth_service`. `domain/`, `application/` e `infrastructure/` no usan `wx_api::mcp`.
+- El usuario y el propietario salen siempre del `Arc<AppUser>` que recibe la tool, nunca de los argumentos. La entrada usa `#[serde(deny_unknown_fields)]`, `JsonSchema` y `Validate`, con las mismas reglas de normalización que la frontera HTTP; sin entrada, `NoInput`. La salida es un objeto (`Serialize` + `JsonSchema`).
+- Los errores son `ApplicationError`, como en los casos de uso; no construir respuestas MCP ni `isError` a mano.
+- Probar cada tool con `wx_api::mcp::testing::McpTestClient`: resultado con el usuario del token, rechazo de un propietario o campo extra en los argumentos, validación y errores de negocio.
+- `MCP_RESOURCE_URL` es la URL pública exacta de `/mcp` y distinta de `AUTH_AUDIENCE`: los tokens de la API y los de MCP no son intercambiables.
+
 ## Entidades con propietario
 
 - Consultar `docs/ai/nested-resources.md` antes de añadir o modificar rutas anidadas o decidir dónde ubicar funcionalidades relacionadas. Las colecciones pueden anidarse bajo su padre; los elementos con UUID global usan preferentemente rutas directas. Los slices y rutas pertenecen al módulo del recurso sobre el que operan, no al padre de la URL; bootstrap solo compone routers.

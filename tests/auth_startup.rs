@@ -14,6 +14,7 @@ fn command() -> Command {
             "CURSOR_HMAC_KEY",
             "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
         )
+        .env("MCP_RESOURCE_URL", "https://api.example.test/mcp")
         // Estas pruebas cubren autenticación; las métricas tienen las suyas.
         .env("OTEL_SDK_DISABLED", "true");
     command
@@ -242,4 +243,44 @@ fn otel_requires_explicit_valid_configuration() {
         .env("OTEL_SERVICE_NAME", "señal")
         .env("OTEL_METRICS_EXPORTER", "emf");
     assert!(rejected(command).contains("namespace"));
+}
+
+/// La URL del recurso MCP es la audiencia exacta de sus tokens: sin ella, o sin su forma
+/// canónica, la aplicación no arranca.
+#[cfg(feature = "auth-better-auth-jwt")]
+#[test]
+fn mcp_resource_url_is_required_canonical_and_distinct_from_the_api_audience() {
+    let configured = |resource: Option<&str>, audience: &str| {
+        let mut command = command();
+        command
+            .env_remove("MCP_RESOURCE_URL")
+            .env("AUTH_PROVIDER", "better-auth-jwt")
+            .env("AUTH_ISSUER", "https://auth.example.test")
+            .env("AUTH_AUDIENCE", audience)
+            .env("AUTH_JWKS_URL", "http://127.0.0.1:1/keys");
+        if let Some(resource) = resource {
+            command.env("MCP_RESOURCE_URL", resource);
+        }
+        rejected(command)
+    };
+    for resource in [
+        None,
+        Some("http://api.example.test/mcp"),
+        Some("https://api.example.test/mcp/"),
+        Some("https://api.example.test/other"),
+        Some("https://API.example.test/mcp"),
+        Some("https://api.example.test/mcp?x=1"),
+    ] {
+        let message = configured(resource, "application");
+        assert!(
+            message.contains("MCP_RESOURCE_URL"),
+            "{resource:?}: {message}"
+        );
+        assert!(!message.contains("error sending request"));
+    }
+    let message = configured(
+        Some("https://api.example.test/mcp"),
+        "https://api.example.test/mcp",
+    );
+    assert!(message.contains("AUTH_AUDIENCE"), "{message}");
 }

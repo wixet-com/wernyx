@@ -13,12 +13,13 @@ Infraestructura reutilizable para APIs Axum: arranque HTTP/Lambda con parada ord
 - [`guides::metrics_export`]: cómo se exportan las métricas (OTLP o CloudWatch EMF), Lambda, coste y rendimiento.
 - [`guides::transactions`]: atomicidad, orden de decisión y `database::transaction`.
 - [`guides::application_structure`]: organización de aplicaciones, responsabilidades y composición.
+- [`guides::mcp`]: servidor MCP con OAuth (feature `mcp`): modelo de amenazas, diseño de tools, configuración del servidor de autorización y pruebas.
 
 ## API de composición
 
 [`run`] recibe los [`Components`] que declara el `main`, los construye y valida, y llama una vez al factory de la aplicación. Este recibe [`Resources`] con solo lo declarado (usar algo no declarado no compila), construye sus repositorios y resolver local, y devuelve [`Application`]. La biblioteca instala las trazas, las capas comunes ([`observability`]), `/openapi.json` y los endpoints de salud, comprueba la conexión si se declaró la base de datos y ejecuta el runtime configurado. Ver [`guides::components`].
 
-[`Resources::auth_service`] construye el provider seleccionado con el [`auth::UserResolver`] de la aplicación; el servicio viaja en el estado de los routers que usan [`auth::CurrentUser`] u [`auth::OptionalUser`]. [`Application::into_router`] permite probar el router compuesto sin abrir un listener.
+[`Resources::auth_service`] construye el provider seleccionado con el [`auth::UserResolver`] de la aplicación; el servicio viaja en el estado de los routers que usan [`auth::CurrentUser`] u [`auth::OptionalUser`]. Con la feature `mcp`, [`Resources::mcp`] construye un servidor MCP con las tools de la aplicación y [`Application::with_mcp`] lo sirve en `/mcp`; ver [`guides::mcp`]. [`Application::into_router`] permite probar el router compuesto sin abrir un listener.
 
 La biblioteca no incluye modelos, consultas, gestión del esquema, autorización de negocio ni aprovisionamiento propios de una aplicación. Tampoco proporciona un CRUD universal.
 

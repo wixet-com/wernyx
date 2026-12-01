@@ -4,6 +4,7 @@ pub mod delete_user;
 pub mod get_user;
 pub mod list_users;
 pub mod me;
+pub mod whoami;
 
 #[cfg(test)]
 mod tests {
@@ -190,6 +191,57 @@ mod tests {
         let body = response_json(response).await;
         assert_eq!(body["code"], "internal_error");
         assert!(!body.to_string().contains("Repositorio no disponible"));
+    }
+
+    fn mcp_client() -> wx_api::mcp::testing::McpTestClient {
+        use crate::modules::users::{domain::model::AppUser, mcp};
+
+        wx_api::mcp::testing::McpTestClient::authenticated(
+            AppUser {
+                id: USER_ID,
+                email: "ana@example.test".into(),
+                first_name: "Ana".into(),
+                last_name: "".into(),
+            },
+            mcp::tools(
+                FakeRepository::default(),
+                wx_api::pagination::CursorSigner::from_key([7; 32]),
+            ),
+        )
+    }
+
+    #[tokio::test]
+    async fn mcp_whoami_returns_the_user_of_the_token() {
+        let client = mcp_client();
+        let tools = client.list_tools().await;
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "whoami");
+        assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+        assert_eq!(
+            tools[0]["outputSchema"]["required"],
+            json!(["id", "email", "first_name", "last_name"])
+        );
+
+        let output = client.call_tool("whoami", json!({})).await;
+        assert!(!output.is_error);
+        assert_eq!(
+            output.content,
+            json!({
+                "id": USER_ID,
+                "email": "ana@example.test",
+                "first_name": "Ana",
+                "last_name": "",
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_whoami_cannot_ask_for_another_user() {
+        let output = mcp_client()
+            .call_tool("whoami", json!({ "id": MISSING_USER_PATH }))
+            .await;
+        assert!(output.is_error);
+        assert_eq!(output.content["code"], "invalid_arguments");
     }
 
     async fn response_json(response: Response) -> Value {

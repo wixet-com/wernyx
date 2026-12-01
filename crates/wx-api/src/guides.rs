@@ -38,3 +38,7 @@ pub mod metrics_export {}
 #[doc = include_str!("../examples/minimal.rs")]
 #[doc = "```"]
 pub mod application_structure {}
+
+/// MCP server: threat model, tool design, authorization server setup and testing.
+#[doc = include_str!("../docs/mcp.md")]
+pub mod mcp {}

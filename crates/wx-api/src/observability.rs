@@ -193,8 +193,13 @@ fn cors_layer(origins: &[HeaderValue]) -> CorsLayer {
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
             REQUEST_ID_HEADER,
+            // Cabeceras de MCP (Streamable HTTP) para clientes de navegador.
+            HeaderName::from_static("mcp-protocol-version"),
+            HeaderName::from_static("mcp-method"),
+            HeaderName::from_static("mcp-name"),
         ])
-        .expose_headers([REQUEST_ID_HEADER])
+        // `WWW-Authenticate` indica a un cliente MCP dónde obtener el token.
+        .expose_headers([REQUEST_ID_HEADER, header::WWW_AUTHENTICATE])
         .max_age(Duration::from_secs(600))
 }
 
@@ -382,7 +387,10 @@ mod tests {
             headers["access-control-allow-origin"],
             "https://app.example.com"
         );
-        assert_eq!(headers["access-control-expose-headers"], "x-request-id");
+        assert_eq!(
+            headers["access-control-expose-headers"],
+            "x-request-id,www-authenticate"
+        );
         assert!(headers["vary"].to_str().unwrap().contains("origin"));
 
         let response = send(

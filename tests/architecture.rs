@@ -48,6 +48,8 @@ const REQUIRED_MODULE_FILES: &[&str] = &[
 const ALLOWED_MODULE_ENTRIES: &[&str] = &[
     "mod.rs",
     "router.rs",
+    // Opcional: compone las tools MCP de `features/`, como `router.rs` los handlers.
+    "mcp.rs",
     "tests.rs",
     "domain",
     "application",
@@ -273,8 +275,9 @@ const LAYER_RULES: &[LayerRule] = &[
             "wx_api::http",
             "wx_api::database",
             "wx_api::application",
+            "wx_api::mcp",
         ],
-        internal: &["application", "infrastructure", "features", "router"],
+        internal: &["application", "infrastructure", "features", "router", "mcp"],
         idents: &[
             "ApiError",
             "ApplicationError",
@@ -297,8 +300,9 @@ const LAYER_RULES: &[LayerRule] = &[
             "database",
             "wx_api::http",
             "wx_api::database",
+            "wx_api::mcp",
         ],
-        internal: &["infrastructure", "features", "router"],
+        internal: &["infrastructure", "features", "router", "mcp"],
         idents: &[
             "ApiError",
             "CurrentUser",
@@ -309,7 +313,7 @@ const LAYER_RULES: &[LayerRule] = &[
             "Pool",
             "Transaction",
         ],
-        rule: "el caso de uso no usa Axum, CurrentUser, ApiError ni códigos HTTP, ni abre o recibe transacciones; recibe entrada validada",
+        rule: "el caso de uso no usa Axum, MCP, CurrentUser, ApiError ni códigos HTTP, ni abre o recibe transacciones; recibe entrada validada",
     },
     LayerRule {
         layer: "infrastructure",
@@ -319,8 +323,9 @@ const LAYER_RULES: &[LayerRule] = &[
             "validator",
             "wx_api::http",
             "wx_api::application",
+            "wx_api::mcp",
         ],
-        internal: &["application", "features", "router"],
+        internal: &["application", "features", "router", "mcp"],
         idents: &[
             "ApiError",
             "ApplicationError",

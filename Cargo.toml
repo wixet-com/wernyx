@@ -29,11 +29,13 @@ database = { path = "crates/database" }
 tokio-postgres = "0.7.18"
 deadpool-postgres = "0.14.2"
 anyhow = "1.0.104"
-wx-api = { path = "crates/wx-api", default-features = false }
+wx-api = { path = "crates/wx-api", default-features = false, features = ["mcp"] }
+# Esquemas JSON de entrada y salida de las tools MCP (misma versión que `wx_api::schemars`).
+schemars = { version = "1", features = ["uuid1"] }
 
 [dev-dependencies]
 base64 = "0.22"
-wx-api = { path = "crates/wx-api", default-features = false, features = ["test-util"] }
+wx-api = { path = "crates/wx-api", default-features = false, features = ["mcp", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 # Prueba de arquitectura (tests/architecture.rs): analiza el código fuente.
 proc-macro2 = "1"

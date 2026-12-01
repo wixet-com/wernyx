@@ -198,28 +198,6 @@ impl AuthConfiguration {
         config.validate()?;
         Ok(Self::Jwt(config))
     }
-
-    pub async fn build<R: crate::auth::UserResolver>(
-        &self,
-        _resolver: R,
-    ) -> Result<crate::auth::AuthService<R::User>, crate::Error> {
-        #[cfg(feature = "auth-jwt")]
-        use crate::auth::AuthService;
-        match self {
-            #[cfg(feature = "auth-jwt")]
-            Self::Jwt(config) => {
-                let provider =
-                    crate::auth::providers::jwt::JwtProvider::new(config.clone()).await?;
-                Ok(AuthService::new(provider, _resolver))
-            }
-            #[cfg(not(feature = "auth-jwt"))]
-            _ => Err(ConfigError::of(
-                "AUTH_PROVIDER",
-                "No hay providers de autenticación compilados",
-            )
-            .into()),
-        }
-    }
 }
 
 pub(crate) fn required(name: &'static str) -> Result<String, ConfigError> {

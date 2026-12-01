@@ -63,6 +63,7 @@ src/
       mod.rs
       <operacion>.rs
     router.rs
+    mcp.rs                        # Solo con tools MCP
 ```
 
 Los archivos `mod.rs` organizan módulos y exports; no introducen delegaciones. No crear operaciones o piezas vacías sin necesidad. Si un archivo crece, dividirlo dentro de su capa por responsabilidades.
@@ -74,6 +75,7 @@ Los archivos `mod.rs` organizan módulos y exports; no introducen delegaciones. 
 - `domain/`: modelos y contratos de repositorio/listado, sin PostgreSQL ni tipos generados. Los modelos pueden compartir salida con `Serialize` y `ToSchema` cuando el contrato público coincide; revisar campos nuevos como cambios de API. Separar respuestas cuando representación, seguridad o evolución lo exijan. Mantener DTO de entrada separados.
 - `infrastructure/`: adaptadores concretos de persistencia y mapeo de resultados, con consultas parametrizadas. Aplicar relaciones/propietario en SQL y garantizar integridad y atomicidad; no cargar datos ajenos para filtrarlos en memoria.
 - `router.rs`: rutas y declaración OpenAPI del recurso. Bootstrap combina módulos y selecciona las implementaciones concretas; no contiene reglas de negocio.
+- `mcp.rs` (opcional, feature `mcp`): compone las tools MCP del recurso, como `router.rs` compone los handlers. Cada tool vive en `features/` junto a su entrada, recibe el usuario autenticado y llama a un método de `UseCases`; ver [`guides::mcp`](crate::guides::mcp). `domain/`, `application/` e `infrastructure/` no conocen MCP.
 
 Un caso de uso válido no supone una operación autorizada. Si mañana lo invoca un CLI, ese adaptador debe proporcionar el mismo contrato de entrada e identidad. Las comprobaciones dependientes del estado deben usar SQL restringido o transacciones para evitar carreras.
 

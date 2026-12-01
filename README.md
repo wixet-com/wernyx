@@ -15,13 +15,13 @@ El core es el crate **`wx-api`** (Wixet API), ubicado en [`crates/wx-api/`](crat
 ```rust
 #[tokio::main]
 async fn main() -> Result<(), wx_api::Error> {
-    wx_api::run(Components::new().database().cursors().auth(), bootstrap::build_app).await
+    wx_api::run(Components::new().database().cursors().auth().mcp(), bootstrap::build_app).await
 }
 ```
 
-El `main` declara los componentes que usa (base de datos, cursores, autenticación) y `build_app` los recibe ya validados en `Resources`; pedir uno no declarado no compila. `build_app` conecta repositorios, resolver local y routers/OpenAPI. El core instala la infraestructura común y ejecuta HTTP o Lambda. La composición se realiza una vez al arrancar, sin un sistema de plugins por petición. El workspace contiene la aplicación, `wx-api` y el crate `database` generado por Cornucopia; no se ha publicado ninguna biblioteca. Las features de arranque de la aplicación reenvían las del mismo nombre a `wx-api`.
+El `main` declara los componentes que usa (base de datos, cursores, autenticación, servidor MCP) y `build_app` los recibe ya validados en `Resources`; pedir uno no declarado no compila. `build_app` conecta repositorios, resolver local y routers/OpenAPI. El core instala la infraestructura común y ejecuta HTTP o Lambda. La composición se realiza una vez al arrancar, sin un sistema de plugins por petición. El workspace contiene la aplicación, `wx-api` y el crate `database` generado por Cornucopia; no se ha publicado ninguna biblioteca. Las features de arranque de la aplicación reenvían las del mismo nombre a `wx-api`.
 
-Las guías genéricas se mantienen únicamente en el crate y viajan con él: [configuración](crates/wx-api/docs/configuration.md), [autenticación](crates/wx-api/docs/authentication.md), [paginación](crates/wx-api/docs/pagination.md), [transacciones](crates/wx-api/docs/transactions.md), [métricas](crates/wx-api/docs/metrics.md) y [estructura](crates/wx-api/docs/application-structure.md). Este README y `docs/ai/` describen el backend de ejemplo y cómo aplicar aquí esos contratos. También pueden consultarse desde rustdoc con `cargo doc -p wx-api --all-features --no-deps --open`.
+Las guías genéricas se mantienen únicamente en el crate y viajan con él: [configuración](crates/wx-api/docs/configuration.md), [autenticación](crates/wx-api/docs/authentication.md), [paginación](crates/wx-api/docs/pagination.md), [transacciones](crates/wx-api/docs/transactions.md), [métricas](crates/wx-api/docs/metrics.md), [estructura](crates/wx-api/docs/application-structure.md) y [MCP](crates/wx-api/docs/mcp.md). Este README y `docs/ai/` describen el backend de ejemplo y cómo aplicar aquí esos contratos. También pueden consultarse desde rustdoc con `cargo doc -p wx-api --all-features --no-deps --open`.
 
 La [política de recursos anidados](docs/ai/nested-resources.md) define cuándo anidar URLs y dónde incluir su código:
 
@@ -144,6 +144,8 @@ export AUTH_PROVIDER='better-auth-jwt'
 export AUTH_ISSUER='http://localhost:3001'
 export AUTH_AUDIENCE='http://localhost:3001'
 export AUTH_JWKS_URL='http://localhost:3001/api/auth/jwks'
+# URL pública exacta del servidor MCP: audiencia de sus tokens, distinta de AUTH_AUDIENCE.
+export MCP_RESOURCE_URL='http://localhost:3000/mcp'
 
 # Opcionales:
 export PORT=3000
@@ -249,7 +251,7 @@ Cumplir las [obligaciones de despliegue en Lambda](crates/wx-api/docs/authentica
 
 `CurrentUser<AppUser>` busca en `users` el par **`auth_issuer` + `auth_subject`**, donde `auth_subject` es el ID de Better Auth enviado en `sub`. Devuelve el UUID y perfil de nuestra base, incluido el email local.
 
-Si el vínculo no existe y la identidad verificada aporta `name` y `email` válidos, se crea automáticamente una fila: `first_name = name`, `last_name = ''` y un UUIDv7 generado por PostgreSQL. Los datos se normalizan y validan antes del alta; las peticiones concurrentes obtienen la misma cuenta. Esto funciona tanto con JWT local como con el contexto autenticado de API Gateway.
+Si el vínculo no existe y la identidad verificada aporta `name` y `email` válidos, se crea automáticamente una fila: `first_name = name`, `last_name = ''` y un UUIDv7 generado por PostgreSQL. Los datos se normalizan y validan antes del alta; las peticiones concurrentes obtienen la misma cuenta. Funciona igual en HTTP y en Lambda, porque la API verifica siempre el JWT, y también con los access tokens de MCP si incluyen `name` y `email`.
 
 No se vincula por coincidencia de email ni se sobrescribe el perfil de una cuenta existente. Sin ambos claims no se crea una cuenta nueva (`403`), pero una cuenta ya vinculada sigue funcionando sin ellos. Las filas sin `auth_issuer`/`auth_subject` (por ejemplo, las creadas por el CRUD público) quedan sin vincular: no se reasignan automáticamente a una identidad por nombre o correo.
 
@@ -260,6 +262,8 @@ El alta no copia roles ni concede permisos de negocio. El correo del token no se
 - `GET /me`: protegido; exige identidad válida y resuelve o crea el usuario local con su perfil.
 - `DELETE /me`: protegido; baja atómica de la cuenta autenticada y de todos sus productos (`204`).
 - `GET /products`, `POST /products`, `DELETE /products/{id}`, `GET /users/{id}/products`: protegidos y limitados a los productos del usuario autenticado.
+- `POST /mcp`: servidor MCP protegido con OAuth (tool `whoami`); solo access tokens emitidos para `MCP_RESOURCE_URL` con el scope `mcp:read`. Ver [autenticación de esta aplicación](docs/ai/authentication.md#mcp).
+- `GET /.well-known/oauth-protected-resource[/mcp]`: metadatos públicos del recurso MCP, para que el cliente descubra el servidor de autorización.
 - `GET /health` y `GET /health/ready`: públicos, sondas del orquestador.
 - CRUD `/users` y `GET /openapi.json`: públicos. No desplegar los CRUD de demostración sin decidir antes su política de acceso. `DELETE /users/{id}` devuelve `409 user_has_products` si el usuario tiene productos: no los borra en cascada.
 - La base no impone ACL ni roles; cada aplicación implementa sus permisos de negocio.

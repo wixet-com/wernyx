@@ -16,7 +16,7 @@ use crate::error::{ConfigError, ensure_config};
 use axum::http::request::Parts;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{
-    Algorithm, DecodingKey, Validation, decode, decode_header,
+    Algorithm, DecodingKey, Header, Validation, decode, decode_header,
     jwk::{AlgorithmParameters, EllipticCurve, Jwk},
 };
 use serde_json::{Map, Value};
@@ -443,6 +443,21 @@ impl AuthenticationProvider for JwtProvider {
         let Some(token) = bearer_token(parts)? else {
             return Ok(None);
         };
+        let (_, claims) = self.verified_claims(token, &self.validation).await?;
+        self.identity(&claims, true)
+            .ok_or(ApiError::Unauthorized)
+            .map(Some)
+    }
+}
+
+impl JwtProvider {
+    /// Cabecera y claims de un token firmado con el algoritmo y las claves configurados y
+    /// válido según `validation` (`exp`, `nbf`, `iss`, `aud`).
+    async fn verified_claims(
+        &self,
+        token: &str,
+        validation: &Validation,
+    ) -> Result<(Header, Map<String, Value>), ApiError> {
         let header = decode_header(token).map_err(|_| ApiError::Unauthorized)?;
         if header.alg != self.config.algorithm.jwt() {
             return Err(ApiError::Unauthorized);
@@ -453,18 +468,37 @@ impl AuthenticationProvider for JwtProvider {
             .filter(|kid| !kid.is_empty() && kid.len() <= 256)
             .ok_or(ApiError::Unauthorized)?;
         let key = self.key_for(kid).await?;
-        let claims = decode::<Map<String, Value>>(token, &key, &self.validation)
+        let claims = decode::<Map<String, Value>>(token, &key, validation)
             .map_err(|_| ApiError::Unauthorized)?
             .claims;
-        self.identity(&claims)
-            .ok_or(ApiError::Unauthorized)
-            .map(Some)
+        Ok((header, claims))
     }
-}
 
-impl JwtProvider {
-    /// Claims ya verificados por firma, `exp`, `nbf`, `iss` y, si procede, `aud`.
-    fn identity(&self, claims: &Map<String, Value>) -> Option<AuthIdentity> {
+    /// Verificador de access tokens OAuth emitidos para `resource` (RFC 8707/9068), con el
+    /// mismo issuer, algoritmo y caché de claves que este provider. Lo usa el servidor MCP.
+    #[cfg(feature = "mcp")]
+    pub(crate) fn resource_verifier(&self, resource: &str) -> ResourceVerifier {
+        let mut validation = validation(&self.config);
+        validation.validate_aud = true;
+        validation.set_audience(&[resource]);
+        validation.required_spec_claims.insert("aud".into());
+        ResourceVerifier {
+            provider: self.clone(),
+            validation,
+        }
+    }
+
+    /// El issuer exacto que firma los tokens.
+    #[cfg(feature = "mcp")]
+    pub(crate) fn issuer(&self) -> &str {
+        &self.config.issuer
+    }
+
+    /// Identidad de los claims ya verificados por firma, `exp`, `nbf`, `iss` y `aud`.
+    ///
+    /// `check_client` aplica [`Audience::ClientId`]; un access token para otro recurso lo
+    /// emite el cliente OAuth que lo pidió, así que allí no se comprueba.
+    fn identity(&self, claims: &Map<String, Value>, check_client: bool) -> Option<AuthIdentity> {
         // Ausente → `None`; presente con otro tipo → token rechazado.
         let text = |name: &str| -> Result<Option<String>, ()> {
             match claims.get(name) {
@@ -480,7 +514,8 @@ impl JwtProvider {
         if issuer != self.config.issuer || issued_at > now.saturating_add(CLOCK_LEEWAY_SECONDS) {
             return None;
         }
-        if let Audience::ClientId(client_id) = &self.config.audience
+        if check_client
+            && let Audience::ClientId(client_id) = &self.config.audience
             && text("client_id").ok()?.as_deref() != Some(client_id)
         {
             return None;
@@ -499,6 +534,51 @@ impl JwtProvider {
         )
         .ok()?;
         AuthIdentity::new(issuer, subject, profile).ok()
+    }
+}
+
+/// Verificador de access tokens de un recurso; ver [`JwtProvider::resource_verifier`].
+#[cfg(feature = "mcp")]
+#[derive(Clone)]
+pub(crate) struct ResourceVerifier {
+    provider: JwtProvider,
+    validation: Validation,
+}
+
+#[cfg(feature = "mcp")]
+impl ResourceVerifier {
+    /// Exige, además de firma, issuer y caducidad: `aud` con el recurso, cabecera
+    /// `typ: at+jwt` (RFC 9068, para no aceptar ID tokens ni JWT de sesión) y un usuario
+    /// como `sub`. Un token `client_credentials` lleva el cliente como `sub` (RFC 9068
+    /// §2.2): no representa a ningún usuario y se rechaza.
+    pub(crate) async fn verify(&self, token: &str) -> Result<crate::mcp::VerifiedToken, ApiError> {
+        let (header, claims) = self
+            .provider
+            .verified_claims(token, &self.validation)
+            .await?;
+        let access_token = header.typ.as_deref().is_some_and(|typ| {
+            typ.eq_ignore_ascii_case("at+jwt") || typ.eq_ignore_ascii_case("application/at+jwt")
+        });
+        if !access_token {
+            return Err(ApiError::Unauthorized);
+        }
+        let identity = self
+            .provider
+            .identity(&claims, false)
+            .ok_or(ApiError::Unauthorized)?;
+        match claims.get("client_id") {
+            Some(Value::String(client)) if *client == identity.subject => {
+                return Err(ApiError::Unauthorized);
+            }
+            None | Some(Value::String(_)) => {}
+            Some(_) => return Err(ApiError::Unauthorized),
+        }
+        let scopes = match claims.get("scope") {
+            None => Vec::new(),
+            Some(Value::String(scope)) => scope.split_ascii_whitespace().map(Into::into).collect(),
+            Some(_) => return Err(ApiError::Unauthorized),
+        };
+        Ok(crate::mcp::VerifiedToken { identity, scopes })
     }
 }
 
@@ -1726,5 +1806,140 @@ mod tests {
             .profile
             .unwrap();
         assert_eq!(profile.name, "Ana");
+    }
+
+    /// Access tokens OAuth del recurso MCP (RFC 9068): los mismos emisor y claves que la
+    /// API, pero otra audiencia y otro tipo de token.
+    #[cfg(feature = "mcp")]
+    mod resource_tokens {
+        use super::*;
+
+        const RESOURCE: &str = "https://api.example/mcp";
+
+        fn token(typ: Option<&str>, claims: &serde_json::Value) -> String {
+            let header = jsonwebtoken::Header {
+                alg: Algorithm::EdDSA,
+                kid: Some("key-1".into()),
+                typ: typ.map(Into::into),
+                ..Default::default()
+            };
+            jsonwebtoken::encode(&header, claims, &ed_encoding_key()).unwrap()
+        }
+
+        async fn provider() -> JwtProvider {
+            let provider = test_provider();
+            let jwk: Jwk = serde_json::from_value(ed_jwk("key-1")).unwrap();
+            let key = DecodingKey::from_jwk(&jwk).unwrap();
+            provider.cache.lock().await.keys.insert("key-1".into(), key);
+            provider
+        }
+
+        fn access(extra: serde_json::Value) -> serde_json::Value {
+            let now = now();
+            let mut claims = serde_json::json!({
+                "iss": "https://auth.example", "aud": RESOURCE, "sub": "user-1",
+                "client_id": "https://client.example/metadata.json",
+                "scope": "openid mcp:read", "iat": now, "exp": now + 300,
+            });
+            claims
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            claims
+        }
+
+        #[tokio::test]
+        async fn accepts_access_tokens_for_the_resource_with_their_scopes() {
+            let verifier = provider().await.resource_verifier(RESOURCE);
+            for typ in ["at+jwt", "application/at+jwt", "AT+JWT"] {
+                let verified = verifier
+                    .verify(&token(Some(typ), &access(serde_json::json!({}))))
+                    .await
+                    .unwrap();
+                assert_eq!(verified.identity.issuer, "https://auth.example");
+                assert_eq!(verified.identity.subject, "user-1");
+                assert_eq!(verified.scopes, ["openid", "mcp:read"]);
+            }
+            // `aud` como lista (Better Auth añade userinfo con el scope openid).
+            let listed =
+                access(serde_json::json!({"aud": [RESOURCE, "https://auth.example/userinfo"]}));
+            assert!(
+                verifier
+                    .verify(&token(Some("at+jwt"), &listed))
+                    .await
+                    .is_ok()
+            );
+            let unscoped = access(serde_json::json!({"scope": null}));
+            let mut unscoped = unscoped.as_object().unwrap().clone();
+            unscoped.remove("scope");
+            let verified = verifier
+                .verify(&token(Some("at+jwt"), &serde_json::Value::Object(unscoped)))
+                .await
+                .unwrap();
+            assert!(verified.scopes.is_empty());
+        }
+
+        #[tokio::test]
+        async fn rejects_tokens_for_other_audiences_types_or_without_a_user() {
+            let verifier = provider().await.resource_verifier(RESOURCE);
+            let rejected = [
+                // JWT de sesión de la API: otra audiencia y sin `typ` de access token.
+                (None, access(serde_json::json!({"aud": "api"}))),
+                (Some("at+jwt"), access(serde_json::json!({"aud": "api"}))),
+                (
+                    Some("at+jwt"),
+                    access(serde_json::json!({"aud": "https://api.example/mcp/"})),
+                ),
+                (
+                    Some("at+jwt"),
+                    access(serde_json::json!({"aud": "https://other.example/mcp"})),
+                ),
+                // Un ID token o un JWT genérico con la audiencia correcta.
+                (None, access(serde_json::json!({}))),
+                (Some("JWT"), access(serde_json::json!({}))),
+                // `client_credentials`: el cliente es el `sub`.
+                (
+                    Some("at+jwt"),
+                    access(serde_json::json!({"client_id": "user-1"})),
+                ),
+                (Some("at+jwt"), access(serde_json::json!({"client_id": 7}))),
+                (
+                    Some("at+jwt"),
+                    access(serde_json::json!({"scope": ["mcp:read"]})),
+                ),
+                (
+                    Some("at+jwt"),
+                    access(serde_json::json!({"iss": "https://other.example"})),
+                ),
+                (
+                    Some("at+jwt"),
+                    access(serde_json::json!({"exp": now() - 60})),
+                ),
+            ];
+            for (typ, claims) in rejected {
+                assert!(
+                    matches!(
+                        verifier.verify(&token(typ, &claims)).await,
+                        Err(ApiError::Unauthorized)
+                    ),
+                    "{typ:?} {claims}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn the_api_rejects_access_tokens_issued_for_the_resource() {
+            let provider = provider().await;
+            let mut parts = axum::http::Request::new(()).into_parts().0;
+            let mcp_token = token(Some("at+jwt"), &access(serde_json::json!({})));
+            parts.headers.insert(
+                AUTHORIZATION,
+                format!("Bearer {mcp_token}").parse().unwrap(),
+            );
+            assert!(matches!(
+                provider.authenticate(&parts).await,
+                Err(ApiError::Unauthorized)
+            ));
+        }
     }
 }
