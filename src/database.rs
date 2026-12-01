@@ -42,12 +42,14 @@ pub fn contains_pattern(value: Option<&str>) -> String {
 /// SQLSTATE solo: otra restricción de la misma clase es un error distinto. Para un error ya
 /// convertido a `anyhow`, usar `error.downcast_ref::<tokio_postgres::Error>()`.
 ///
+/// Para saber si la fila que se borra sigue referenciada por tablas de **otros** módulos, cuyos
+/// nombres el adaptador no debe conocer, usar [`is_referenced`].
+///
 /// ```rust,ignore
-/// match delete_user_by_id().bind(&client, &id).await {
-///     Ok(0) => Ok(UserDeletion::NotFound),
-///     Ok(_) => Ok(UserDeletion::Deleted),
-///     Err(error) if violated_constraint(&error) == Some("products_user_id_fkey") => {
-///         Ok(UserDeletion::HasProducts)
+/// match insert_user().bind(&client, &user.email).await {
+///     Ok(_) => Ok(UserCreation::Created),
+///     Err(error) if violated_constraint(&error) == Some("users_email_key") => {
+///         Ok(UserCreation::EmailTaken)
 ///     }
 ///     Err(error) => Err(error.into()),
 /// }
@@ -63,6 +65,32 @@ pub fn violated_constraint(error: &tokio_postgres::Error) -> Option<&str> {
         || *code == SqlState::CHECK_VIOLATION
         || *code == SqlState::EXCLUSION_VIOLATION;
     if integrity { error.constraint() } else { None }
+}
+
+/// `true` si la sentencia falló porque la fila que borra (o cuya clave cambia) sigue
+/// referenciada por una FK `ON DELETE RESTRICT` (23001) o `NO ACTION` (23503).
+///
+/// Es la forma de traducir «tiene datos asociados» cuando las tablas que referencian
+/// pertenecen a otros módulos: el adaptador del módulo padre no conoce sus nombres ni sus
+/// restricciones (ver «Entre módulos» en [`guides::application_structure`](crate::guides::application_structure)).
+/// Usarlo solo en un `DELETE` (o `UPDATE` de la clave) de la tabla padre, donde esa clase de
+/// error no tiene otra causa posible. Para restricciones propias, comparar el nombre con
+/// [`violated_constraint`].
+///
+/// ```rust,ignore
+/// match delete_user_by_id().bind(&client, &id).await {
+///     Ok(0) => Ok(UserDeletion::NotFound),
+///     Ok(_) => Ok(UserDeletion::Deleted),
+///     Err(error) if is_referenced(&error) => Ok(UserDeletion::InUse),
+///     Err(error) => Err(error.into()),
+/// }
+/// ```
+pub fn is_referenced(error: &tokio_postgres::Error) -> bool {
+    use tokio_postgres::error::SqlState;
+
+    error.code().is_some_and(|code| {
+        *code == SqlState::RESTRICT_VIOLATION || *code == SqlState::FOREIGN_KEY_VIOLATION
+    })
 }
 
 /// Conexiones del pool por defecto con el servidor HTTP.
@@ -538,6 +566,47 @@ mod tests {
             matches!(error, crate::Error::DatabaseUnavailable(_)),
             "{error:?}"
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "Requiere TEST_DATABASE_URL"]
+    async fn postgres_referenced_rows_are_recognised_without_constraint_names() -> anyhow::Result<()>
+    {
+        let url = std::env::var("TEST_DATABASE_URL")?;
+        let pool = create_pool(&url)?;
+        let client = pool.get().await?;
+        // Tablas temporales: desaparecen con la sesión y no tocan el esquema.
+        client
+            .batch_execute(
+                "CREATE TEMP TABLE parent (id int PRIMARY KEY);
+                 CREATE TEMP TABLE restrict_child (parent_id int REFERENCES parent ON DELETE RESTRICT);
+                 CREATE TEMP TABLE no_action_child (parent_id int REFERENCES parent);
+                 CREATE TEMP TABLE unique_row (value int CONSTRAINT unique_row_value_key UNIQUE);
+                 INSERT INTO parent VALUES (1), (2);
+                 INSERT INTO restrict_child VALUES (1);
+                 INSERT INTO no_action_child VALUES (2);
+                 INSERT INTO unique_row VALUES (1);",
+            )
+            .await?;
+        for id in [1, 2] {
+            let error = client
+                .execute("DELETE FROM parent WHERE id = $1", &[&id])
+                .await
+                .expect_err("la fila sigue referenciada");
+            assert!(is_referenced(&error), "{error}");
+        }
+        let duplicate = client
+            .execute("INSERT INTO unique_row VALUES (1)", &[])
+            .await
+            .expect_err("valor duplicado");
+        assert!(!is_referenced(&duplicate));
+        assert_eq!(
+            violated_constraint(&duplicate),
+            Some("unique_row_value_key")
+        );
+        drop(client);
+        pool.close();
+        Ok(())
     }
 
     #[tokio::test]

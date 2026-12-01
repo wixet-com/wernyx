@@ -64,7 +64,10 @@ src/
       <operacion>.rs
     router.rs
     mcp.rs                        # Solo con tools MCP
+    api.rs                        # Solo si otros módulos lo usan
 ```
+
+Un **módulo de proceso** (ver «Entre módulos») no tiene tablas: omite `domain/repository.rs` e `infrastructure/`, y sus `UseCases` reciben las interfaces públicas de los módulos que coordina en lugar de un repositorio.
 
 Los archivos `mod.rs` organizan módulos y exports; no introducen delegaciones. No crear operaciones o piezas vacías sin necesidad. Si un archivo crece, dividirlo dentro de su capa por responsabilidades.
 
@@ -75,11 +78,12 @@ Los archivos `mod.rs` organizan módulos y exports; no introducen delegaciones. 
 - `domain/`: modelos y contratos de repositorio/listado, sin PostgreSQL ni tipos generados. Los modelos pueden compartir salida con `Serialize` y `ToSchema` cuando el contrato público coincide; revisar campos nuevos como cambios de API. Separar respuestas cuando representación, seguridad o evolución lo exijan. Mantener DTO de entrada separados.
 - `infrastructure/`: adaptadores concretos de persistencia y mapeo de resultados, con consultas parametrizadas. Aplicar relaciones/propietario en SQL y garantizar integridad y atomicidad; no cargar datos ajenos para filtrarlos en memoria.
 - `router.rs`: rutas y declaración OpenAPI del recurso. Bootstrap combina módulos y selecciona las implementaciones concretas; no contiene reglas de negocio.
+- `api.rs` (opcional): la interfaz pública del módulo para otros módulos. Ver «Entre módulos».
 - `mcp.rs` (opcional, feature `mcp`): compone las tools MCP del recurso, como `router.rs` compone los handlers. Cada tool vive en `features/` junto a su entrada, recibe el usuario autenticado y llama a un método de `UseCases`; ver [`guides::mcp`](crate::guides::mcp). `domain/`, `application/` e `infrastructure/` no conocen MCP.
 
 Un caso de uso válido no supone una operación autorizada. Si mañana lo invoca un CLI, ese adaptador debe proporcionar el mismo contrato de entrada e identidad. Las comprobaciones dependientes del estado deben usar SQL restringido o transacciones para evitar carreras.
 
-Una operación que deba ser atómica es un único método del repositorio: primero una sola sentencia SQL; si no cabe, `database::transaction` dentro del adaptador. Si el caso de uso necesitara decidir entre escrituras, acordar el diseño antes de implementarlo. Ver [`guides::transactions`](crate::guides::transactions).
+Una operación que deba ser atómica es un único método del repositorio: primero una sola sentencia SQL; si no cabe, `database::transaction` dentro del adaptador. La atomicidad termina en el límite del módulo: entre módulos no hay transacciones (ver «Entre módulos»). Si el caso de uso necesitara decidir entre escrituras, acordar el diseño antes de implementarlo. Ver [`guides::transactions`](crate::guides::transactions).
 
 ## Recursos anidados
 
@@ -94,29 +98,60 @@ Una operación que deba ser atómica es un único método del repositorio: prime
 
 ## Entre módulos
 
-Un módulo solo usa de otro sus modelos de dominio (`<otro>::domain::model`, como el usuario autenticado). Nunca usa sus `UseCases`, su repositorio, sus features ni su router. Así cada módulo cambia sin romper a los demás, y dos tipos `UseCases` nunca coinciden en el mismo archivo.
+Cada módulo es una caja: posee sus tablas y sus reglas, y los demás solo lo usan a través de la interfaz que publica. Así un módulo cambia su esquema, sus consultas o sus casos de uso sin romper a nadie, y las reglas de un recurso se aplican siempre en el mismo sitio.
+
+- **Tablas propias.** Cada tabla pertenece a un módulo, y solo el SQL de ese módulo la lee o la escribe. Las FK entre tablas de módulos distintos están permitidas: son integridad, y la base de datos las comprueba sin que un módulo lea las tablas de otro.
+- **Interfaz pública.** Un módulo que otros necesitan publica `<módulo>/api.rs`: un trait con las operaciones que ofrece, implementado por sus propios `UseCases`, y los tipos que aparecen en él (reexportados de su `domain/`). Es lo único que otros módulos importan de él. Sus métodos son casos de uso, así que aplican las mismas reglas y la misma autorización que los handlers, y devuelven `ApplicationError`.
+- **Vistas públicas** (opcional). Si una lectura necesita de verdad un `JOIN` con datos de otro módulo, ese módulo publica una vista en el esquema con las columnas que ofrece. La vista es parte de su interfaz: la mantiene él y se cambia con el mismo cuidado que el trait.
+- **Sin ciclos.** El grafo de dependencias entre módulos es acíclico. Si dos módulos se necesitan mutuamente, la operación que los une pertenece a un tercero.
+- **Procesos en su propio módulo.** Una operación que coordina varios módulos (dar de baja una cuenta, cerrar un pedido) vive en un módulo de proceso: sin tablas, con `UseCases` que reciben las interfaces públicas que usa. Ningún módulo de entidad coordina a otros.
 
 | Caso | Solución |
 |---|---|
-| Escribir en tablas de varios módulos | La operación pertenece al módulo del recurso principal, y su SQL escribe todas las tablas implicadas. Ver [`guides::transactions`](crate::guides::transactions). |
-| Leer datos de otro módulo | El puerto del propio módulo pide lo que necesita, con su propio lenguaje (una proyección en `domain/`), y su SQL lee las tablas ajenas. |
-| Depender de una regla que decide otro módulo | Un trait pequeño en el `domain/` del módulo que la necesita, con un adaptador conectado en bootstrap. Es raro: se acuerda antes. |
-| Componer | Cada módulo expone `router(...)` y, con MCP, `mcp::tools(...)`. Bootstrap los une sin nombrar sus `UseCases`. |
-
-Ejemplo de lectura: un resumen de la cuenta que incluye cuántos productos tiene el usuario pertenece a `users`. Su puerto declara `product_count(user_id)` y su SQL cuenta en la tabla de productos:
+| Usar un tipo de otro módulo (el usuario autenticado) | Importarlo de `<otro>::api`. |
+| Leer datos de otro módulo | Un método de su interfaz (`count_owned`, `get`). Si hace falta un `JOIN`, una vista pública del otro módulo. |
+| Escribir en varios módulos | Un módulo de proceso que llama a la interfaz de cada uno, paso a paso. |
+| Reaccionar a un hecho de otro módulo | Llamarlo desde el proceso que lo provoca. Si hace falta desacoplarlo en el tiempo, eventos con outbox: se acuerda antes. |
+| Componer | Bootstrap construye las implementaciones y se las pasa a quien las usa: `router(...)`, `mcp::tools(...)`. |
 
 ```rust,ignore
-// users/domain/repository.rs
-fn product_count(&self, user_id: Uuid) -> impl Future<Output = anyhow::Result<i64>> + Send;
+// products/api.rs: lo único que otros módulos ven de products
+pub use super::domain::model::Product;
 
-// users/application/use_cases.rs
-pub async fn account_summary(&self, user: AppUser) -> Result<AccountSummary, ApplicationError> {
-    let product_count = self.repository.product_count(user.id).await?;
-    Ok(AccountSummary { user, product_count })
+pub trait Products: Clone + Send + Sync + 'static {
+    /// Número de productos del propietario.
+    fn count_owned(&self, owner_id: Uuid) -> impl Future<Output = Result<i64, ApplicationError>> + Send;
+    /// Borra todos los productos del propietario. Idempotente.
+    fn delete_all_owned(&self, owner_id: Uuid) -> impl Future<Output = Result<u64, ApplicationError>> + Send;
+}
+
+impl<R: ProductRepository> Products for UseCases<R> { /* llama a sus métodos */ }
+
+// account/application/use_cases.rs: un proceso, sin tablas
+pub struct UseCases<U, P> { users: U, products: P }
+
+impl<U: Users, P: Products> UseCases<U, P> {
+    pub async fn delete_account(&self, user_id: Uuid) -> Result<(), ApplicationError> {
+        self.products.delete_all_owned(user_id).await?;
+        self.users.delete_user(user_id).await
+    }
 }
 ```
 
-Lo que **no** se hace es construir `products::application::UseCases` (o el repositorio de productos) dentro de `users` y contar su listado. Eso acopla los dos módulos: `users` pasaría a depender de los filtros, la paginación y la autorización de `products`, y bootstrap tendría que pasarle otro repositorio.
+### Consistencia entre módulos
+
+Entre módulos no hay transacciones: cada paso es atómico dentro de su módulo, pero el conjunto no. Diseñar el proceso para que eso sea seguro:
+
+- **Pasos idempotentes y en orden seguro.** Si el proceso falla a medias, repetirlo debe terminarlo. En la baja de una cuenta, borrar primero los productos y después el usuario: si falla entre los dos, el usuario sigue existiendo y puede repetir la baja.
+- **La base de datos sigue protegiendo la integridad.** Las FK `ON DELETE RESTRICT` impiden dejar huérfanos aunque otra petición se cuele entre dos pasos; el módulo dueño de la fila lo traduce a un `Conflict` (ver «Fila referenciada desde otro módulo» en [`guides::errors`](crate::guides::errors)) y el cliente puede repetir.
+- **Si el estado intermedio no es aceptable,** el diseño de módulos es el que está mal: o los datos pertenecen al mismo módulo, o el proceso necesita compensaciones o eventos. Se acuerda antes de implementarlo.
+
+### Lo que no se hace
+
+- Importar de otro módulo algo que no esté en su `api.rs`: sus `UseCases`, su repositorio, sus modelos de dominio, sus features o su router.
+- Leer o escribir las tablas de otro módulo desde el SQL propio, aunque sea «solo un `COUNT`».
+- Abrir una transacción que abarque varios módulos o pasar un repositorio de un módulo a otro.
+- Llamar a la interfaz de un módulo desde otro módulo de entidad para coordinar una escritura: eso es un proceso.
 
 ## Procedimiento y pruebas
 

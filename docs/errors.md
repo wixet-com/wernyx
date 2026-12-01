@@ -20,45 +20,59 @@ Usar `NotFound` en lugar de `Forbidden` cuando la respuesta revelaría la existe
 
 ## Conflictos
 
-- `code` es estable, en `snake_case`, y describe el hecho desde el punto de vista del cliente: `user_has_products`, `email_taken`, `order_already_shipped`. Forma parte del contrato público: el cliente lo usa para decidir, así que no se renombra.
+- `code` es estable, en `snake_case`, y describe el hecho desde el punto de vista del cliente: `email_taken`, `user_in_use`, `order_already_shipped`. Forma parte del contrato público: el cliente lo usa para decidir, así que no se renombra.
 - `message` es un texto fijo en español para mostrar o registrar. No se traduce ni se configura: el contrato estable es `code` (y, en los errores de validación, el campo y el `code` de cada problema), y un cliente en otro idioma traduce a partir de ellos. Si aparece esa necesidad, se acordará una traducción en el núcleo antes que mensajes por aplicación. Ambos campos son `&'static str`: nunca incluyen valores recibidos, IDs ni datos de otras filas.
-- Documentar cada `code` en la anotación OpenAPI del handler: `(status = 409, description = "`user_has_products`: …", body = ApiErrorResponse)`.
+- Documentar cada `code` en la anotación OpenAPI del handler: `(status = 409, description = "`email_taken`: …", body = ApiErrorResponse)`.
 - El caso de uso construye el `Conflict` a partir de un **enum de resultado del dominio** devuelto por el repositorio; el repositorio no conoce `ApplicationError`.
 
 ### Detectarlos sin carreras
 
 La base de datos decide en la misma sentencia que escribe. No consultar primero y escribir después: entre ambas llamadas otra petición puede cambiar el estado.
 
-1. **Restricción del esquema** (`UNIQUE`, `FOREIGN KEY`, `CHECK`, `EXCLUDE`): declararla con nombre explícito en el esquema y traducir su violación en el adaptador con [`database::violated_constraint`](crate::database::violated_constraint):
+1. **Restricción propia** (`UNIQUE`, `CHECK`, `EXCLUDE`, o una FK de la tabla que se escribe): declararla con nombre explícito en el esquema y traducir su violación en el adaptador con [`database::violated_constraint`](crate::database::violated_constraint):
 
    ```rust,ignore
    // domain/repository.rs
-   pub enum UserDeletion { Deleted, NotFound, HasProducts }
+   pub enum UserCreation { Created(User), EmailTaken }
 
    // infrastructure/postgres_repository.rs
-   match delete_user_by_id().bind(&client, &id).await {
-       Ok(0) => Ok(UserDeletion::NotFound),
-       Ok(_) => Ok(UserDeletion::Deleted),
-       Err(error) if violated_constraint(&error) == Some("products_user_id_fkey") => {
-           Ok(UserDeletion::HasProducts)
+   match insert_user().bind(&client, &user.email, &user.name).one().await {
+       Ok(row) => Ok(UserCreation::Created(row.into())),
+       Err(error) if violated_constraint(&error) == Some("users_email_key") => {
+           Ok(UserCreation::EmailTaken)
        }
        Err(error) => Err(error.into()),
    }
 
    // application/use_cases.rs
-   match self.repository.delete(id).await? {
-       UserDeletion::Deleted => Ok(()),
-       UserDeletion::NotFound => Err(ApplicationError::NotFound),
-       UserDeletion::HasProducts => Err(ApplicationError::Conflict {
-           code: "user_has_products",
-           message: "El usuario tiene productos y no puede eliminarse",
+   match self.repository.create(user).await? {
+       UserCreation::Created(user) => Ok(user),
+       UserCreation::EmailTaken => Err(ApplicationError::Conflict {
+           code: "email_taken",
+           message: "El email ya está registrado",
        }),
    }
    ```
 
-   Comparar siempre con el nombre de la restricción, nunca solo con el SQLSTATE: otra restricción de la misma clase es otro error y debe seguir siendo `500`. Una FK `ON DELETE RESTRICT` informa `restrict_violation` (23001) y una `NO ACTION`, `foreign_key_violation` (23503); el helper reconoce ambas.
+   Comparar siempre con el nombre de la restricción, nunca solo con el SQLSTATE: otra restricción de la misma clase es otro error y debe seguir siendo `500`.
 
-2. **Condición de estado** (pedido aún no enviado, saldo suficiente): `UPDATE … WHERE <condición> RETURNING` y distinguir «no existe» de «no cumple» en la misma sentencia o con un enum de resultado, según `guides::transactions`.
+2. **Fila referenciada desde otro módulo** (borrar un usuario que aún tiene pedidos): la FK está en la tabla del otro módulo y su nombre es un detalle de ese módulo, así que el adaptador del padre no lo compara. Reconocer la violación con [`database::is_referenced`](crate::database::is_referenced), que acepta tanto `ON DELETE RESTRICT` (23001) como `NO ACTION` (23503), y describir el hecho sin nombrar al otro módulo:
+
+   ```rust,ignore
+   pub enum UserDeletion { Deleted, NotFound, InUse }
+
+   match delete_user_by_id().bind(&client, &id).await {
+       Ok(0) => Ok(UserDeletion::NotFound),
+       Ok(_) => Ok(UserDeletion::Deleted),
+       Err(error) if is_referenced(&error) => Ok(UserDeletion::InUse),
+       Err(error) => Err(error.into()),
+   }
+   // → Conflict { code: "user_in_use", message: "El usuario tiene datos asociados y no puede eliminarse" }
+   ```
+
+   Usarlo solo en una sentencia que borra filas propias o cambia su clave: ahí ese SQLSTATE solo puede significar que otra tabla las referencia. Si el cliente necesita saber qué le impide borrar, la operación que lo explica pertenece a un módulo que conoce a ambos (ver «Entre módulos» en `guides::application_structure`).
+
+3. **Condición de estado** (pedido aún no enviado, saldo suficiente): `UPDATE … WHERE <condición> RETURNING` y distinguir «no existe» de «no cumple» en la misma sentencia o con un enum de resultado, según `guides::transactions`.
 
 Probar cada conflicto contra PostgreSQL a través del router: estado inicial, respuesta `409` con su `code` y ausencia de cambios.
 

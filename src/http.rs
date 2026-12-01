@@ -488,11 +488,11 @@ mod tests {
             ),
             (
                 ApplicationError::Conflict {
-                    code: "user_has_products",
+                    code: "user_in_use",
                     message: "El usuario tiene productos",
                 },
                 StatusCode::CONFLICT,
-                "user_has_products",
+                "user_in_use",
             ),
         ] {
             let response = ApiError::from(error).into_response();

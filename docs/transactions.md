@@ -77,7 +77,7 @@ Reglas de uso:
 
 - Pasar `Transaction`, `Client` o `Pool` a `domain/` o `application/`.
 - Hacer varios `pool.get()` en una operación que deba ser atómica.
-- Abrir una transacción que abarque repositorios de varios módulos. Si una operación toca tablas de varios módulos, la posee el módulo del recurso principal: su consulta o su adaptador escribe todas las tablas implicadas.
+- Abrir una transacción que abarque repositorios de varios módulos, o escribir desde un módulo en tablas de otro. Cada módulo escribe solo sus tablas; una operación que cruza módulos se compone con pasos atómicos de cada uno, idempotentes para poder repetirla si falla a medias (ver «Entre módulos» en `guides::application_structure`).
 - Comprobar una regla en Rust entre dos llamadas al repositorio y escribir después.
 
 ## Pruebas

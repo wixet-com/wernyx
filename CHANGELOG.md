@@ -22,6 +22,7 @@ Se publicará como 0.2.0.
 - `Components::tracing_layer`: capas de `tracing` de la aplicación (Sentry, OpenTelemetry…) sumadas a los logs del core. Reexportación `wx_api::tracing_subscriber`.
 - Ejemplos ejecutables `examples/better_auth.rs` y `examples/cognito.rs`.
 - Errores propios de la biblioteca: `wx_api::Error` (arranque: `Configuration`, `DatabaseUnavailable`, `AuthenticationUnavailable`, `Application`, `Runtime`), `wx_api::ConfigError` (con `setting()`, la variable afectada, sin su valor) y `database::TransactionError` (`RetriesExhausted`, `Failed`). Todos `#[non_exhaustive]`.
+- `database::is_referenced`: reconoce el borrado (o cambio de clave) de una fila que otra tabla sigue referenciando, con FK `ON DELETE RESTRICT` (23001) o `NO ACTION` (23503), sin conocer el nombre de la restricción, que pertenece al módulo dueño de esa tabla.
 - `database::is_unavailable`: reconoce en la cadena de causas un PostgreSQL no disponible (pool agotado o cerrado, conexión imposible o perdida, `57P01`–`57P03`, `53300`).
 - Reexportación `wx_api::anyhow`, el transporte de los errores técnicos de la aplicación.
 - El log «Error interno» incluye el campo `backtrace` cuando se capturó (`RUST_LIB_BACKTRACE=1` o `RUST_BACKTRACE=1`).
