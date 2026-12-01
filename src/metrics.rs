@@ -201,7 +201,7 @@ pub(crate) fn register_pool_metrics(meter: &Meter, pool: &Pool) {
 ///
 /// ```toml
 /// [dev-dependencies]
-/// wx-api = { path = "crates/wx-api", default-features = false, features = ["test-util"] }
+/// wx-api = { path = "../wx-api", default-features = false, features = ["test-util"] }
 /// ```
 ///
 /// Cada [`TestMetrics`](testing::TestMetrics) es independiente y no toca el proveedor

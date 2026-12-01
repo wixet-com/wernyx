@@ -1,8 +1,0 @@
-# Directorio donde se genera el crate Rust
-destination = "crates/database"
-queries = "sql/queries"
-
-[manifest.package]
-name = "database"
-version = "0.1.0"
-publish = false

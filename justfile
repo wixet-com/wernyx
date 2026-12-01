@@ -1,13 +1,13 @@
-# Comprobaciones del workspace. `just` sin argumentos lista las recetas.
+# Comprobaciones de wx-api. `just` sin argumentos lista las recetas.
 #
 # Herramientas: cargo-hack y cargo-semver-checks (`cargo install --locked cargo-hack
 # cargo-semver-checks`), rustup, y Docker para `test-postgres`.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# MSRV declarada en crates/wx-api/Cargo.toml.
-msrv := `sed -n 's/^rust-version = "\(.*\)"$/\1/p' crates/wx-api/Cargo.toml`
-version := `sed -n '0,/^version = "\(.*\)"$/s//\1/p' crates/wx-api/Cargo.toml`
+# MSRV declarada en Cargo.toml.
+msrv := `sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml`
+version := `sed -n '0,/^version = "\(.*\)"$/s//\1/p' Cargo.toml`
 
 default:
     @just --list
@@ -37,10 +37,9 @@ check:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace --all-features
 
-# Clippy en cada combinación de features de wx-api y en cada feature de la aplicación.
+# Clippy en cada combinación de features (deben ser aditivas).
 features:
     cargo hack clippy -p wx-api --feature-powerset --exclude-features default --no-dev-deps -- -D warnings
-    cargo hack clippy -p prueba_axum --each-feature --exclude-features default --all-targets -- -D warnings
 
 # Pruebas con la MSRV (instala el toolchain si falta).
 msrv:
@@ -76,9 +75,9 @@ test-postgres port="55418":
     TEST_DATABASE_URL="postgres://postgres:postgres@localhost:{{port}}/postgres" \
         cargo test --workspace --all-features -- --ignored
 
-# El CHANGELOG tiene una sección fechada para la versión de crates/wx-api/Cargo.toml.
+# El CHANGELOG tiene una sección fechada para la versión de Cargo.toml.
 changelog:
-    @grep -Eq '^## \[{{version}}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$' crates/wx-api/CHANGELOG.md \
+    @grep -Eq '^## \[{{version}}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$' CHANGELOG.md \
         || { echo "CHANGELOG sin '## [{{version}}] - AAAA-MM-DD': renombrar «Sin publicar» al publicar"; exit 1; }
     @echo "CHANGELOG con la sección de {{version}}"
 

@@ -192,7 +192,7 @@ Activar la feature `test-util` solo en las dependencias de desarrollo:
 
 ```toml
 [dev-dependencies]
-wx-api = { path = "crates/wx-api", default-features = false, features = ["test-util"] }
+wx-api = { path = "../wx-api", default-features = false, features = ["test-util"] }
 ```
 
 [`metrics::testing::TestMetrics`](crate::metrics::testing::TestMetrics) crea un proveedor local en memoria, sin tocar el global, así que las pruebas se ejecutan en paralelo. Cada métrica nueva se prueba en el caso que la registra **y** en uno que no debe registrarla:

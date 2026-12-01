@@ -33,7 +33,7 @@ La API pública de `wx_api` usa tipos de otros crates. Una aplicación que compi
 Reglas:
 
 - **Sin derives, usar la reexportación.** Por ejemplo, `use wx_api::axum::{Router, routing::get};`. Así no hay una segunda versión que mantener.
-- **Con derives, dependencia directa con la misma versión.** Los derives generan rutas absolutas (`::utoipa::…`, `::validator::…`) y necesitan el crate como dependencia directa, con la versión que declara `crates/wx-api/Cargo.toml`. Lo mismo vale para activar una feature de Axum, como `macros` para `debug_handler`: se declara `axum` con la misma versión solo para eso y se sigue importando desde `wx_api::axum`.
+- **Con derives, dependencia directa con la misma versión.** Los derives generan rutas absolutas (`::utoipa::…`, `::validator::…`) y necesitan el crate como dependencia directa, con la versión que declara el `Cargo.toml` de `wx-api`. Lo mismo vale para activar una feature de Axum, como `macros` para `debug_handler`: se declara `axum` con la misma versión solo para eso y se sigue importando desde `wx_api::axum`.
 - **Una sola versión de cada crate reexportado en `Cargo.lock`.** `cargo tree -d` muestra duplicados; si aparece uno, alinear la dependencia directa con la de `wx-api`.
 - **Una versión mayor nueva rompe `wx-api`.** Subir la versión mayor (o la menor en `0.x`) de un crate reexportado es un cambio incompatible de `wx-api`.
 - **Lo que no se reexporta.** `serde` y `tokio` son estables en 1.x y no se reexportan. `thiserror` solo se usa dentro de `wx_api`: sus errores ([`Error`](crate::Error), [`ConfigError`](crate::ConfigError), [`TransactionError`](crate::database::TransactionError)) son tipos propios. Ver [`guides::errors`](crate::guides::errors).
