@@ -92,6 +92,32 @@ Una operación que deba ser atómica es un único método del repositorio: prime
 - Los aliases reutilizan casos de uso y motor de paginación, nunca delegaciones entre handlers. Vincular padre/contexto efectivo a los cursores.
 - Declarar la ruta completa y su seguridad en OpenAPI y en la configuración del gateway. El nesting no hereda una política de acceso del padre.
 
+## Entre módulos
+
+Un módulo solo usa de otro sus modelos de dominio (`<otro>::domain::model`, como el usuario autenticado). Nunca usa sus `UseCases`, su repositorio, sus features ni su router. Así cada módulo cambia sin romper a los demás, y dos tipos `UseCases` nunca coinciden en el mismo archivo.
+
+| Caso | Solución |
+|---|---|
+| Escribir en tablas de varios módulos | La operación pertenece al módulo del recurso principal, y su SQL escribe todas las tablas implicadas. Ver [`guides::transactions`](crate::guides::transactions). |
+| Leer datos de otro módulo | El puerto del propio módulo pide lo que necesita, con su propio lenguaje (una proyección en `domain/`), y su SQL lee las tablas ajenas. |
+| Depender de una regla que decide otro módulo | Un trait pequeño en el `domain/` del módulo que la necesita, con un adaptador conectado en bootstrap. Es raro: se acuerda antes. |
+| Componer | Cada módulo expone `router(...)` y, con MCP, `mcp::tools(...)`. Bootstrap los une sin nombrar sus `UseCases`. |
+
+Ejemplo de lectura: un resumen de la cuenta que incluye cuántos productos tiene el usuario pertenece a `users`. Su puerto declara `product_count(user_id)` y su SQL cuenta en la tabla de productos:
+
+```rust,ignore
+// users/domain/repository.rs
+fn product_count(&self, user_id: Uuid) -> impl Future<Output = anyhow::Result<i64>> + Send;
+
+// users/application/use_cases.rs
+pub async fn account_summary(&self, user: AppUser) -> Result<AccountSummary, ApplicationError> {
+    let product_count = self.repository.product_count(user.id).await?;
+    Ok(AccountSummary { user, product_count })
+}
+```
+
+Lo que **no** se hace es construir `products::application::UseCases` (o el repositorio de productos) dentro de `users` y contar su listado. Eso acopla los dos módulos: `users` pasaría a depender de los filtros, la paginación y la autorización de `products`, y bootstrap tendría que pasarle otro repositorio.
+
 ## Procedimiento y pruebas
 
 1. Aplicar esta distribución; definir primero contratos, reglas de acceso y límites de la operación.
