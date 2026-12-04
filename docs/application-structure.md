@@ -1,58 +1,59 @@
-# Estructura e integración de aplicaciones
+# Application structure and integration
 
-La biblioteca comparte mecanismos, no entidades ni un CRUD universal. La aplicación conserva sus módulos, casos de uso, contratos, SQL, esquema de base de datos, autorización y resolver de usuarios locales. El core prepara recursos, conecta la infraestructura común y ejecuta HTTP/Lambda.
+The library shares mechanisms, not entities or a universal CRUD. The application keeps its modules, use cases, contracts, SQL, database schema, authorization and local user resolver. The core prepares resources, wires the common infrastructure and runs HTTP/Lambda.
 
-## Composición
+## Composition
 
 ```text
 main → wx_api::run(Components::new().database().cursors().auth(), build_app)
-         ├─ runtime y configuración de los componentes declarados
-         ├─ build_app(Resources<Database, Cursors, Auth>): repositorios, resolver y routers propios
-         └─ comprobación de base (si se declaró) y ejecución del runtime
+         ├─ runtime and configuration of the declared components
+         ├─ build_app(Resources<Database, Cursors, Auth>): repositories, resolver and own routers
+         └─ database check (if declared) and runtime execution
 ```
 
-El `main` declara los componentes que usa el servicio y el factory recibe exactamente esos en `Resources<D, C, A>`; pedir uno no declarado no compila (ver [`guides::components`](crate::guides::components)). El factory obtiene `resources.pool()` y `resources.cursor_signer()`, y construye el servicio de autenticación con `resources.auth_service(resolver).await?`. Pasa ese servicio a la función `router` de cada módulo con rutas protegidas, que lo guarda en su estado junto a los casos de uso (`impl FromRef`). Combina sus routers y OpenAPI y devuelve `Application::new(router, openapi)`.
+The `main` declares the components the service uses and the factory receives exactly those in `Resources<D, C, A>`; requesting one that was not declared does not compile (see [`guides::components`](crate::guides::components)). The factory gets `resources.pool()` and `resources.cursor_signer()`, and builds the authentication service with `resources.auth_service(resolver).await?`. It passes that service to the `router` function of each module with protected routes, which keeps it in its state alongside the use cases (`impl FromRef`). It combines its routers and OpenAPI and returns `Application::new(router, openapi)`.
 
-El factory se ejecuta una vez al inicio: no hay un registro dinámico de servicios ni callbacks nuevos por petición. `Application::into_router` permite probar el resultado sin listener. El ejemplo compilable `examples/minimal.rs` muestra las interfaces públicas sin depender de otra aplicación. Su resolver devuelve `None` deliberadamente; sustituirlo por resolución real antes de esperar acceso a `/me`.
+The factory runs once at startup: there is no dynamic service registry nor new per-request callbacks. `Application::into_router` lets you test the result without a listener. The compilable example `examples/minimal.rs` shows the public interfaces without depending on another application. Its resolver deliberately returns `None`; replace it with real resolution before expecting access to `/me`.
 
-## Dependencias de la API pública
+## Public API dependencies
 
-La API pública de `wx_api` usa tipos de otros crates. Una aplicación que compile con otra versión de cualquiera de ellos tiene dos crates distintos con el mismo nombre, y el error se ve así: *expected `axum::Router`, found `axum::Router`*. Por eso `wx_api` los reexporta:
+The public API of `wx_api` uses types from other crates. An application that compiles with a different version of any of them has two distinct crates with the same name, and the error looks like this: *expected `axum::Router`, found `axum::Router`*. That is why `wx_api` re-exports them:
 
-| Reexportación | Dónde aparece | Dependencia directa en la aplicación |
+| Re-export | Where it appears | Direct dependency in the application |
 |---|---|---|
-| `wx_api::axum` (y `wx_api::axum::http`) | `Application::new`, extractores, `bearer_token` | No: usar la reexportación |
-| `wx_api::opentelemetry` | métricas | No: usar la reexportación |
-| `wx_api::utoipa` | `Application::new`, `ApiErrorResponse` | Sí, para `#[derive(OpenApi, ToSchema)]` y `#[utoipa::path]` |
-| `wx_api::validator` | `ValidatedJson`, `ValidatedQuery` | Sí, para `#[derive(Validate)]` |
-| `wx_api::uuid` | `AuthenticatedUser::id` | Opcional: los modelos de dominio suelen importarlo directamente |
-| `wx_api::deadpool_postgres`, `wx_api::tokio_postgres` | `Resources::pool`, `database::transaction`, `violated_constraint` | Opcional: el código generado por Cornucopia depende de ellos directamente |
-| `wx_api::tracing_subscriber` | `Components::tracing_layer` | No para filtros y capas propias; los crates de capas externas (Sentry, OpenTelemetry) deben depender de la misma versión 0.3 |
-| `wx_api::anyhow` | `ApplicationError::Internal`, `UserResolver::resolve`, cuerpo de `database::transaction`, `build_app` | Opcional: la aplicación suele declararlo para sus propias funciones, con la misma versión 1.x |
+| `wx_api::axum` (and `wx_api::axum::http`) | `Application::new`, extractors, `bearer_token` | No: use the re-export |
+| `wx_api::opentelemetry` | metrics | No: use the re-export |
+| `wx_api::tracing_opentelemetry` (with `otel`) | trace context of the current span, outgoing propagation | No: use the re-export; with another version, the context arrives empty |
+| `wx_api::utoipa` | `Application::new`, `ApiErrorResponse` | Yes, for `#[derive(OpenApi, ToSchema)]` and `#[utoipa::path]` |
+| `wx_api::validator` | `ValidatedJson`, `ValidatedQuery` | Yes, for `#[derive(Validate)]` |
+| `wx_api::uuid` | `AuthenticatedUser::id` | Optional: domain models usually import it directly |
+| `wx_api::deadpool_postgres`, `wx_api::tokio_postgres` | `Resources::pool`, `database::transaction`, `violated_constraint` | Optional: the code generated by Cornucopia depends on them directly |
+| `wx_api::tracing_subscriber` | `Components::tracing_layer` | Not for filters and own layers; external layer crates (e.g. Sentry) must depend on the same 0.3 version |
+| `wx_api::anyhow` | `ApplicationError::Internal`, `UserResolver::resolve`, body of `database::transaction`, `build_app` | Optional: the application usually declares it for its own functions, with the same 1.x version |
 
-Reglas:
+Rules:
 
-- **Sin derives, usar la reexportación.** Por ejemplo, `use wx_api::axum::{Router, routing::get};`. Así no hay una segunda versión que mantener.
-- **Con derives, dependencia directa con la misma versión.** Los derives generan rutas absolutas (`::utoipa::…`, `::validator::…`) y necesitan el crate como dependencia directa, con la versión que declara el `Cargo.toml` de `wx-api`. Lo mismo vale para activar una feature de Axum, como `macros` para `debug_handler`: se declara `axum` con la misma versión solo para eso y se sigue importando desde `wx_api::axum`.
-- **Una sola versión de cada crate reexportado en `Cargo.lock`.** `cargo tree -d` muestra duplicados; si aparece uno, alinear la dependencia directa con la de `wx-api`.
-- **Una versión mayor nueva rompe `wx-api`.** Subir la versión mayor (o la menor en `0.x`) de un crate reexportado es un cambio incompatible de `wx-api`.
-- **Lo que no se reexporta.** `serde` y `tokio` son estables en 1.x y no se reexportan. `thiserror` solo se usa dentro de `wx_api`: sus errores ([`Error`](crate::Error), [`ConfigError`](crate::ConfigError), [`TransactionError`](crate::database::TransactionError)) son tipos propios. Ver [`guides::errors`](crate::guides::errors).
+- **Without derives, use the re-export.** For example, `use wx_api::axum::{Router, routing::get};`. This way there is no second version to maintain.
+- **With derives, a direct dependency with the same version.** Derives generate absolute paths (`::utoipa::…`, `::validator::…`) and need the crate as a direct dependency, with the version declared in the `wx-api` `Cargo.toml`. The same applies to enabling an Axum feature, such as `macros` for `debug_handler`: declare `axum` with the same version only for that and keep importing from `wx_api::axum`.
+- **A single version of each re-exported crate in `Cargo.lock`.** `cargo tree -d` shows duplicates; if one appears, align the direct dependency with the one in `wx-api`.
+- **A new major version breaks `wx-api`.** Bumping the major version (or the minor in `0.x`) of a re-exported crate is a breaking change of `wx-api`.
+- **What is not re-exported.** `serde` and `tokio` are stable at 1.x and are not re-exported. `thiserror` is only used inside `wx_api`: its errors ([`Error`](crate::Error), [`ConfigError`](crate::ConfigError), [`TransactionError`](crate::database::TransactionError)) are its own types. See [`guides::errors`](crate::guides::errors).
 
-## Estructura estándar de un módulo
+## Standard module structure
 
-La siguiente convención es reutilizable para aplicaciones que adopten esta base; la biblioteca no crea ni descubre estos directorios automáticamente.
+The following convention is reusable for applications that adopt this base; the library does not create or discover these directories automatically.
 
 ```text
 src/
   main.rs
   bootstrap/mod.rs
-  modules/<recurso>/
+  modules/<resource>/
     mod.rs
     domain/
       mod.rs
       model.rs
       repository.rs
-      repository/pagination.rs    # Solo con listados paginados
+      repository/pagination.rs    # Only with paginated listings
     application/
       mod.rs
       use_cases.rs
@@ -61,73 +62,73 @@ src/
       postgres_repository.rs
     features/
       mod.rs
-      <operacion>.rs
+      <operation>.rs
     router.rs
-    mcp.rs                        # Solo con tools MCP
-    api.rs                        # Solo si otros módulos lo usan
+    mcp.rs                        # Only with MCP tools
+    api.rs                        # Only if other modules use it
 ```
 
-Un **módulo de proceso** (ver «Entre módulos») no tiene tablas: omite `domain/repository.rs` e `infrastructure/`, y sus `UseCases` reciben las interfaces públicas de los módulos que coordina en lugar de un repositorio.
+A **process module** (see «Between modules») has no tables: it omits `domain/repository.rs` and `infrastructure/`, and its `UseCases` receive the public interfaces of the modules it coordinates instead of a repository.
 
-Los archivos `mod.rs` organizan módulos y exports; no introducen delegaciones. No crear operaciones o piezas vacías sin necesidad. Si un archivo crece, dividirlo dentro de su capa por responsabilidades.
+The `mod.rs` files organize modules and exports; they do not introduce delegations. Do not create empty operations or pieces without need. If a file grows, split it within its layer by responsibility.
 
-## Responsabilidades y dependencias
+## Responsibilities and dependencies
 
-- `features/`: DTO y handlers HTTP por operación. Deserializar, normalizar y validar entrada; cargar identidad cuando corresponda; llamar al caso de uso y traducir resultados. Usar `ValidatedJson`/`ValidatedQuery` y `ApiError` en esta frontera.
-- `application/`: métodos de `UseCases` que implementan directamente las operaciones y llaman al contrato del repositorio. No volver a funciones `execute` junto a los handlers. Reciben entrada normalizada/validada e identidad confiable; aplican autorización, negocio y coordinación. No usan Axum, `CurrentUser` ni errores/códigos HTTP.
-- `domain/`: modelos y contratos de repositorio/listado, sin PostgreSQL ni tipos generados. Los modelos pueden compartir salida con `Serialize` y `ToSchema` cuando el contrato público coincide; revisar campos nuevos como cambios de API. Separar respuestas cuando representación, seguridad o evolución lo exijan. Mantener DTO de entrada separados.
-- `infrastructure/`: adaptadores concretos de persistencia y mapeo de resultados, con consultas parametrizadas. Aplicar relaciones/propietario en SQL y garantizar integridad y atomicidad; no cargar datos ajenos para filtrarlos en memoria.
-- `router.rs`: rutas y declaración OpenAPI del recurso. Bootstrap combina módulos y selecciona las implementaciones concretas; no contiene reglas de negocio.
-- `api.rs` (opcional): la interfaz pública del módulo para otros módulos. Ver «Entre módulos».
-- `mcp.rs` (opcional, feature `mcp`): compone las tools MCP del recurso, como `router.rs` compone los handlers. Cada tool vive en `features/` junto a su entrada, recibe el usuario autenticado y llama a un método de `UseCases`; ver [`guides::mcp`](crate::guides::mcp). `domain/`, `application/` e `infrastructure/` no conocen MCP.
+- `features/`: HTTP DTOs and handlers per operation. Deserialize, normalize and validate input; load identity when appropriate; call the use case and translate results. Use `ValidatedJson`/`ValidatedQuery` and `ApiError` at this boundary.
+- `application/`: `UseCases` methods that implement the operations directly and call the repository contract. Do not go back to `execute` functions next to the handlers. They receive normalized/validated input and trusted identity; they apply authorization, business rules and coordination. They do not use Axum, `CurrentUser` or HTTP errors/status codes.
+- `domain/`: models and repository/listing contracts, without PostgreSQL or generated types. Models may share output with `Serialize` and `ToSchema` when the public contract matches; review new fields as API changes. Separate responses when representation, security or evolution require it. Keep input DTOs separate.
+- `infrastructure/`: concrete persistence adapters and result mapping, with parameterized queries. Apply relations/ownership in SQL and guarantee integrity and atomicity; do not load other users' data to filter it in memory.
+- `router.rs`: routes and OpenAPI declaration of the resource. Bootstrap combines modules and selects the concrete implementations; it contains no business rules.
+- `api.rs` (optional): the module's public interface for other modules. See «Between modules».
+- `mcp.rs` (optional, `mcp` feature): composes the resource's MCP tools, as `router.rs` composes the handlers. Each tool lives in `features/` next to its input, receives the authenticated user and calls a `UseCases` method; see [`guides::mcp`](crate::guides::mcp). `domain/`, `application/` and `infrastructure/` know nothing about MCP.
 
-Un caso de uso válido no supone una operación autorizada. Si mañana lo invoca un CLI, ese adaptador debe proporcionar el mismo contrato de entrada e identidad. Las comprobaciones dependientes del estado deben usar SQL restringido o transacciones para evitar carreras.
+A valid use case does not imply an authorized operation. If a CLI invokes it tomorrow, that adapter must provide the same input and identity contract. State-dependent checks must use restricted SQL or transactions to avoid races.
 
-Una operación que deba ser atómica es un único método del repositorio: primero una sola sentencia SQL; si no cabe, `database::transaction` dentro del adaptador. La atomicidad termina en el límite del módulo: entre módulos no hay transacciones (ver «Entre módulos»). Si el caso de uso necesitara decidir entre escrituras, acordar el diseño antes de implementarlo. Ver [`guides::transactions`](crate::guides::transactions).
+An operation that must be atomic is a single repository method: first a single SQL statement; if it does not fit, `database::transaction` inside the adapter. Atomicity ends at the module boundary: there are no transactions between modules (see «Between modules»). If the use case needed to decide between writes, agree on the design before implementing it. See [`guides::transactions`](crate::guides::transactions).
 
-## Recursos anidados
+## Nested resources
 
-- Usar nombres plurales y parámetros inequívocos. Anidar colecciones cuando el padre define su ámbito; para elementos con UUID global, preferir rutas directas sin repetir todos sus antecesores.
-- Por defecto, como máximo un padre; documentar una necesidad contractual antes de añadir jerarquías profundas o aliases redundantes.
-- La funcionalidad y el registro de rutas pertenecen al módulo del recurso sobre el que operan, no al primer nombre de la URL. `Router::nest` solo agrupa prefijos: no comprueba existencia, relaciones ni permisos.
-- El caso de uso autoriza el padre; en recursos privados, un padre inexistente o ajeno devuelve un resultado que HTTP traduce a `404`. Un padre autorizado sin hijos devuelve una página vacía. Aplicar igualmente ese ámbito en SQL.
-- En creación anidada, usar la relación del path autorizado, no un ID alternativo del body. Si una ruta contiene padre e hijo, comprobar la relación de ambos.
-- La ruta directa de un hijo debe comprobar el acceso mediante sus relaciones. No confundir un UUID válido con permiso de acceso.
-- Los aliases reutilizan casos de uso y motor de paginación, nunca delegaciones entre handlers. Vincular padre/contexto efectivo a los cursores.
-- Declarar la ruta completa y su seguridad en OpenAPI y en la configuración del gateway. El nesting no hereda una política de acceso del padre.
+- Use plural names and unambiguous parameters. Nest collections when the parent defines their scope; for items with a global UUID, prefer direct routes without repeating all their ancestors.
+- By default, at most one parent; document a contractual need before adding deep hierarchies or redundant aliases.
+- The functionality and route registration belong to the module of the resource they operate on, not to the first name in the URL. `Router::nest` only groups prefixes: it does not check existence, relations or permissions.
+- The use case authorizes the parent; for private resources, a nonexistent or foreign parent returns a result that HTTP translates to `404`. An authorized parent without children returns an empty page. Apply that scope in SQL as well.
+- In nested creation, use the relation from the authorized path, not an alternative ID from the body. If a route contains parent and child, check the relation of both.
+- The direct route of a child must check access through its relations. Do not confuse a valid UUID with permission to access.
+- Aliases reuse use cases and the pagination engine, never delegations between handlers. Bind the parent/effective context to the cursors.
+- Declare the full route and its security in OpenAPI and in the gateway configuration. Nesting does not inherit an access policy from the parent.
 
-## Entre módulos
+## Between modules
 
-Cada módulo es una caja: posee sus tablas y sus reglas, y los demás solo lo usan a través de la interfaz que publica. Así un módulo cambia su esquema, sus consultas o sus casos de uso sin romper a nadie, y las reglas de un recurso se aplican siempre en el mismo sitio.
+Each module is a box: it owns its tables and its rules, and the others only use it through the interface it publishes. This way a module changes its schema, its queries or its use cases without breaking anyone, and the rules of a resource are always applied in the same place.
 
-- **Tablas propias.** Cada tabla pertenece a un módulo, y solo el SQL de ese módulo la lee o la escribe. Las FK entre tablas de módulos distintos están permitidas: son integridad, y la base de datos las comprueba sin que un módulo lea las tablas de otro.
-- **Interfaz pública.** Un módulo que otros necesitan publica `<módulo>/api.rs`: un trait con las operaciones que ofrece, implementado por sus propios `UseCases`, y los tipos que aparecen en él (reexportados de su `domain/`). Es lo único que otros módulos importan de él. Sus métodos son casos de uso, así que aplican las mismas reglas y la misma autorización que los handlers, y devuelven `ApplicationError`.
-- **Vistas públicas** (opcional). Si una lectura necesita de verdad un `JOIN` con datos de otro módulo, ese módulo publica una vista en el esquema con las columnas que ofrece. La vista es parte de su interfaz: la mantiene él y se cambia con el mismo cuidado que el trait.
-- **Sin ciclos.** El grafo de dependencias entre módulos es acíclico. Si dos módulos se necesitan mutuamente, la operación que los une pertenece a un tercero.
-- **Procesos en su propio módulo.** Una operación que coordina varios módulos (dar de baja una cuenta, cerrar un pedido) vive en un módulo de proceso: sin tablas, con `UseCases` que reciben las interfaces públicas que usa. Ningún módulo de entidad coordina a otros.
+- **Own tables.** Each table belongs to one module, and only that module's SQL reads or writes it. FKs between tables of different modules are allowed: they are integrity, and the database checks them without one module reading another's tables.
+- **Public interface.** A module that others need publishes `<module>/api.rs`: a trait with the operations it offers, implemented by its own `UseCases`, and the types that appear in it (re-exported from its `domain/`). It is the only thing other modules import from it. Its methods are use cases, so they apply the same rules and the same authorization as the handlers, and return `ApplicationError`.
+- **Public views** (optional). If a read really needs a `JOIN` with data from another module, that module publishes a view in the schema with the columns it offers. The view is part of its interface: it maintains it and changes it with the same care as the trait.
+- **No cycles.** The dependency graph between modules is acyclic. If two modules need each other, the operation that joins them belongs to a third one.
+- **Processes in their own module.** An operation that coordinates several modules (deleting an account, closing an order) lives in a process module: no tables, with `UseCases` that receive the public interfaces it uses. No entity module coordinates others.
 
-| Caso | Solución |
+| Case | Solution |
 |---|---|
-| Usar un tipo de otro módulo (el usuario autenticado) | Importarlo de `<otro>::api`. |
-| Leer datos de otro módulo | Un método de su interfaz (`count_owned`, `get`). Si hace falta un `JOIN`, una vista pública del otro módulo. |
-| Escribir en varios módulos | Un módulo de proceso que llama a la interfaz de cada uno, paso a paso. |
-| Reaccionar a un hecho de otro módulo | Llamarlo desde el proceso que lo provoca. Si hace falta desacoplarlo en el tiempo, eventos con outbox: se acuerda antes. |
-| Componer | Bootstrap construye las implementaciones y se las pasa a quien las usa: `router(...)`, `mcp::tools(...)`. |
+| Use a type from another module (the authenticated user) | Import it from `<other>::api`. |
+| Read data from another module | A method of its interface (`count_owned`, `get`). If a `JOIN` is needed, a public view of the other module. |
+| Write to several modules | A process module that calls each one's interface, step by step. |
+| React to a fact from another module | Call it from the process that causes it. If it needs to be decoupled in time, events with an outbox: agree on it first. |
+| Compose | Bootstrap builds the implementations and passes them to whoever uses them: `router(...)`, `mcp::tools(...)`. |
 
 ```rust,ignore
-// products/api.rs: lo único que otros módulos ven de products
+// products/api.rs: the only thing other modules see of products
 pub use super::domain::model::Product;
 
 pub trait Products: Clone + Send + Sync + 'static {
-    /// Número de productos del propietario.
+    /// Number of products of the owner.
     fn count_owned(&self, owner_id: Uuid) -> impl Future<Output = Result<i64, ApplicationError>> + Send;
-    /// Borra todos los productos del propietario. Idempotente.
+    /// Deletes all products of the owner. Idempotent.
     fn delete_all_owned(&self, owner_id: Uuid) -> impl Future<Output = Result<u64, ApplicationError>> + Send;
 }
 
-impl<R: ProductRepository> Products for UseCases<R> { /* llama a sus métodos */ }
+impl<R: ProductRepository> Products for UseCases<R> { /* calls its methods */ }
 
-// account/application/use_cases.rs: un proceso, sin tablas
+// account/application/use_cases.rs: a process, without tables
 pub struct UseCases<U, P> { users: U, products: P }
 
 impl<U: Users, P: Products> UseCases<U, P> {
@@ -138,28 +139,28 @@ impl<U: Users, P: Products> UseCases<U, P> {
 }
 ```
 
-### Consistencia entre módulos
+### Consistency between modules
 
-Entre módulos no hay transacciones: cada paso es atómico dentro de su módulo, pero el conjunto no. Diseñar el proceso para que eso sea seguro:
+There are no transactions between modules: each step is atomic within its module, but the whole is not. Design the process so that this is safe:
 
-- **Pasos idempotentes y en orden seguro.** Si el proceso falla a medias, repetirlo debe terminarlo. En la baja de una cuenta, borrar primero los productos y después el usuario: si falla entre los dos, el usuario sigue existiendo y puede repetir la baja.
-- **La base de datos sigue protegiendo la integridad.** Las FK `ON DELETE RESTRICT` impiden dejar huérfanos aunque otra petición se cuele entre dos pasos; el módulo dueño de la fila lo traduce a un `Conflict` (ver «Fila referenciada desde otro módulo» en [`guides::errors`](crate::guides::errors)) y el cliente puede repetir.
-- **Si el estado intermedio no es aceptable,** el diseño de módulos es el que está mal: o los datos pertenecen al mismo módulo, o el proceso necesita compensaciones o eventos. Se acuerda antes de implementarlo.
+- **Idempotent steps in a safe order.** If the process fails halfway, repeating it must complete it. When deleting an account, delete the products first and then the user: if it fails between the two, the user still exists and can retry the deletion.
+- **The database still protects integrity.** `ON DELETE RESTRICT` FKs prevent leaving orphans even if another request slips in between two steps; the module that owns the row translates it to a `Conflict` (see «Row referenced from another module» in [`guides::errors`](crate::guides::errors)) and the client can retry.
+- **If the intermediate state is not acceptable,** the module design is what is wrong: either the data belongs to the same module, or the process needs compensations or events. Agree on it before implementing it.
 
-### Lo que no se hace
+### What not to do
 
-- Importar de otro módulo algo que no esté en su `api.rs`: sus `UseCases`, su repositorio, sus modelos de dominio, sus features o su router.
-- Leer o escribir las tablas de otro módulo desde el SQL propio, aunque sea «solo un `COUNT`».
-- Abrir una transacción que abarque varios módulos o pasar un repositorio de un módulo a otro.
-- Llamar a la interfaz de un módulo desde otro módulo de entidad para coordinar una escritura: eso es un proceso.
+- Import from another module anything that is not in its `api.rs`: its `UseCases`, its repository, its domain models, its features or its router.
+- Read or write another module's tables from your own SQL, even if it is "just a `COUNT`".
+- Open a transaction that spans several modules or pass one module's repository to another.
+- Call a module's interface from another entity module to coordinate a write: that is a process.
 
-## Procedimiento y pruebas
+## Procedure and testing
 
-1. Aplicar esta distribución; definir primero contratos, reglas de acceso y límites de la operación.
-2. Implementar modelos/repositorio en dominio, caso de uso en aplicación y adaptador en infraestructura.
-3. Añadir DTO/handler, rutas y OpenAPI y conectar los módulos desde el factory. Reutilizar el core sin añadirle imports de entidades o SQL propios.
-4. Probar casos de uso directamente con repositorios falsos; HTTP para extractores, validación y respuestas; persistencia contra una base aislada. No construir `Valid(...)` manualmente como sustituto del extractor HTTP.
-5. Probar acceso ajeno, relaciones incorrectas, entradas inválidas y concurrencia cuando corresponda; en listados, filtros, empates y cursores de otro ámbito.
-6. Ejecutar formato, compilación, tests y Clippy aplicables. Mantener esquema/consultas y código generado coordinados, sin editar manualmente este último.
+1. Apply this layout; define contracts, access rules and operation limits first.
+2. Implement models/repository in domain, use case in application and adapter in infrastructure. Each adapter method has `#[tracing::instrument(name = "<module>.<method>", skip_all)]`; see «What to instrument in the application» in [`guides::traces`](crate::guides::traces).
+3. Add DTO/handler, routes and OpenAPI and wire the modules from the factory. Reuse the core without adding entity or SQL imports of your own to it.
+4. Test use cases directly with fake repositories; HTTP for extractors, validation and responses; persistence against an isolated database. Do not build `Valid(...)` manually as a substitute for the HTTP extractor.
+5. Test foreign access, wrong relations, invalid input and concurrency when appropriate; for listings, filters, ties and cursors from another scope.
+6. Run the applicable formatting, build, tests and Clippy. Keep schema/queries and generated code in sync, without editing the latter by hand.
 
-Estas convenciones reducen decisiones estructurales repetitivas, pero no definen las reglas de negocio. Si una necesidad no encaja, acordar la excepción antes de introducir otra distribución. La elección concreta de almacenamiento, entidades e identificadores pertenece a cada aplicación.
+These conventions reduce repetitive structural decisions, but do not define business rules. If a need does not fit, agree on the exception before introducing another layout. The concrete choice of storage, entities and identifiers belongs to each application.

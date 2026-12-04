@@ -1,12 +1,12 @@
-//! Endpoints de salud para orquestadores y balanceadores.
+//! Health endpoints for orchestrators and load balancers.
 //!
-//! - `GET /health`: liveness. Responde mientras el proceso atiende peticiones; no consulta
-//!   dependencias, para que una caída de PostgreSQL no provoque reinicios en cascada.
-//! - `GET /health/ready`: readiness. Comprueba PostgreSQL con un límite corto si se declaró
-//!   [`crate::components::Database`]; sin dependencias, responde `200`.
+//! - `GET /health`: liveness. Responds while the process serves requests; it does not query
+//!   dependencies, so a PostgreSQL outage does not trigger cascading restarts.
+//! - `GET /health/ready`: readiness. Checks PostgreSQL with a short limit if
+//!   [`crate::components::Database`] was declared; with no dependencies, it responds `200`.
 //!
-//! Son públicos, quedan fuera de OpenAPI y no generan trazas por petición para no llenar
-//! los logs con sondas periódicas.
+//! They are public, excluded from OpenAPI, and do not generate per-request traces so as not
+//! to fill the logs with periodic probes.
 
 use std::time::Duration;
 
@@ -44,12 +44,12 @@ async fn readiness(State(pool): State<Option<Pool>>) -> (StatusCode, Json<Health
         Ok(Err(error)) => {
             tracing::warn!(
                 error = crate::error::describe_chain(&error),
-                "Readiness: PostgreSQL no disponible"
+                "Readiness: PostgreSQL unavailable"
             );
             unavailable()
         }
         Err(_) => {
-            tracing::warn!("Readiness: PostgreSQL no respondió a tiempo");
+            tracing::warn!("Readiness: PostgreSQL did not respond in time");
             unavailable()
         }
     }

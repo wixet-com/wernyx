@@ -1,6 +1,6 @@
-//! API que acepta los JWT del plugin `jwt` de Better Auth.
+//! API that accepts the JWTs of the Better Auth `jwt` plugin.
 //!
-//! # 1. Better Auth (servidor TypeScript)
+//! # 1. Better Auth (TypeScript server)
 //!
 //! ```ts
 //! import { betterAuth } from "better-auth";
@@ -8,17 +8,17 @@
 //!
 //! export const auth = betterAuth({
 //!   baseURL: "http://localhost:3000",
-//!   // Por defecto: EdDSA/Ed25519, issuer y audience = baseURL, 15 minutos, `sub` = id del
-//!   // usuario y el usuario completo (incluidos `name` y `email`) en el payload.
+//!   // Defaults: EdDSA/Ed25519, issuer and audience = baseURL, 15 minutes, `sub` = user id,
+//!   // and the full user (including `name` and `email`) in the payload.
 //!   plugins: [jwt()],
 //! });
 //! ```
 //!
-//! El plugin necesita su tabla `jwks` (`npx auth migrate`). No cambiar `keyPairConfig` a otro
-//! algoritmo: `better-auth-jwt` exige EdDSA. Si se acota `definePayload`, mantener `name` y
-//! `email` para que los usuarios nuevos puedan darse de alta.
+//! The plugin needs its `jwks` table (`npx auth migrate`). Do not change `keyPairConfig` to
+//! another algorithm: `better-auth-jwt` requires EdDSA. If `definePayload` is narrowed, keep
+//! `name` and `email` so that new users can be registered.
 //!
-//! # 2. Esta API
+//! # 2. This API
 //!
 //! ```sh
 //! AUTH_PROVIDER=better-auth-jwt \
@@ -29,23 +29,22 @@
 //! cargo run -p wx-api --example better_auth --features auth-better-auth-jwt
 //! ```
 //!
-//! `AUTH_ISSUER` y `AUTH_AUDIENCE` deben coincidir con `jwt.issuer` y `jwt.audience` del
-//! plugin (por defecto, `baseURL`). HTTP solo se admite en loopback: en despliegue las tres
-//! URLs son `https://`. La API descarga el JWKS al arrancar, así que Better Auth debe estar
-//! levantado antes.
+//! `AUTH_ISSUER` and `AUTH_AUDIENCE` must match the plugin's `jwt.issuer` and `jwt.audience`
+//! (by default, `baseURL`). HTTP is only accepted on loopback: in deployment all three URLs are
+//! `https://`. The API downloads the JWKS at startup, so Better Auth must be running first.
 //!
-//! # 3. Petición
+//! # 3. Request
 //!
-//! El frontend obtiene el JWT con su sesión, mediante `authClient.token()` (plugin
-//! `jwtClient`) o `GET /api/auth/token`, y lo envía como Bearer. La cookie de sesión no es un
-//! Bearer válido.
+//! The frontend obtains the JWT with its session, through `authClient.token()` (`jwtClient`
+//! plugin) or `GET /api/auth/token`, and sends it as a Bearer. The session cookie is not a
+//! valid Bearer.
 //!
 //! ```sh
 //! curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/me
 //! ```
 //!
-//! La primera petición da de alta al usuario con el `name` y `email` del token; las
-//! siguientes lo encuentran por issuer + subject.
+//! The first request registers the user with the token's `name` and `email`; later ones find
+//! them by issuer + subject.
 
 mod support;
 
@@ -56,7 +55,7 @@ use wx_api::{
 };
 
 async fn build_app(resources: Resources<(), (), Auth>) -> anyhow::Result<Application> {
-    // El provider lo elige `AUTH_PROVIDER`: este código es igual para cualquier emisor.
+    // `AUTH_PROVIDER` selects the provider: this code is the same for any issuer.
     let auth = resources
         .auth_service(support::InMemoryResolver::default())
         .await?;

@@ -1,8 +1,8 @@
-//! Pruebas de tools a través del servidor MCP completo (features `mcp` y `test-util`, solo
-//! en `[dev-dependencies]`).
+//! Tool tests through the full MCP server (features `mcp` and `test-util`, only in
+//! `[dev-dependencies]`).
 //!
-//! Solo se sustituye la verificación del token: las capas comunes, la autorización, rmcp, la
-//! validación de la entrada y la traducción de errores son las de producción.
+//! Only the token verification is replaced: the common layers, the authorization, rmcp, input
+//! validation and error translation are the production ones.
 //!
 //! ```
 //! # #[derive(Clone, serde::Serialize, schemars::JsonSchema)] struct User { id: uuid::Uuid }
@@ -21,7 +21,7 @@
 //! let user = User { id: uuid::Uuid::nil() };
 //! let client = McpTestClient::authenticated(
 //!     user,
-//!     Tools::new().tool(Tool::read_only("whoami", "Usuario autenticado", (), whoami)),
+//!     Tools::new().tool(Tool::read_only("whoami", "Authenticated user", (), whoami)),
 //! );
 //! let output = client.call_tool("whoami", serde_json::json!({})).await;
 //! assert!(!output.is_error);
@@ -54,35 +54,35 @@ use crate::{
     http::ApiError,
 };
 
-/// URL del recurso en las pruebas: las peticiones van a `localhost`.
+/// Resource URL in tests: requests go to `localhost`.
 pub const RESOURCE_URL: &str = "http://localhost/mcp";
-/// Token que el cliente de prueba envía y el verificador de prueba acepta.
+/// Token the test client sends and the test verifier accepts.
 pub const TOKEN: &str = "test-token";
-/// Token aceptado pero sin [`READ_SCOPE`].
+/// Token accepted but without [`READ_SCOPE`].
 pub const TOKEN_WITHOUT_SCOPE: &str = "test-token-without-scope";
 
-/// Cliente JSON-RPC sobre el router compuesto, sin abrir un puerto.
+/// JSON-RPC client over the composed router, without opening a port.
 pub struct McpTestClient {
     router: Router,
 }
 
-/// Resultado de `tools/call`.
+/// Result of `tools/call`.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct ToolOutput {
-    /// `isError`: la tool falló y `content` es el error (`code`, `message`, `errors`).
+    /// `isError`: the tool failed and `content` is the error (`code`, `message`, `errors`).
     pub is_error: bool,
-    /// `structuredContent`: la salida de la tool o el error.
+    /// `structuredContent`: the tool's output or the error.
     pub content: Value,
 }
 
 impl McpTestClient {
-    /// Con [`TOKEN`], todas las peticiones son de `user`.
+    /// With [`TOKEN`], all requests are from `user`.
     pub fn authenticated<U: AuthenticatedUser>(user: U, tools: Tools<U>) -> Self {
         Self::with_resolver(Arc::new(Linked(Some(user))), tools)
     }
 
-    /// Con [`TOKEN`], la identidad es válida pero no tiene usuario local (`403`).
+    /// With [`TOKEN`], the identity is valid but has no local user (`403`).
     pub fn unlinked<U: AuthenticatedUser>(tools: Tools<U>) -> Self {
         Self::with_resolver(Arc::new(Linked::<U>(None)), tools)
     }
@@ -92,14 +92,14 @@ impl McpTestClient {
         tools: Tools<U>,
     ) -> Self {
         let server = McpServer::new(
-            Arc::new(McpConfig::new(RESOURCE_URL).expect("URL de prueba válida")),
+            Arc::new(McpConfig::new(RESOURCE_URL).expect("valid test URL")),
             "https://issuer.test".into(),
             Arc::new(FixedTokens),
             resolver,
             tools,
             &crate::metrics::meter(crate::metrics::METER_NAME),
         )
-        .expect("tools válidas");
+        .expect("valid tools");
         Self {
             router: Application::new(Router::new(), Default::default())
                 .with_mcp(server)
@@ -107,17 +107,16 @@ impl McpTestClient {
         }
     }
 
-    /// Definiciones de `tools/list`, tal como las ve el cliente.
+    /// Definitions from `tools/list`, as the client sees them.
     pub async fn list_tools(&self) -> Vec<Value> {
         let response = self.rpc("tools/list", json!({})).await;
         response["result"]["tools"]
             .as_array()
             .cloned()
-            .unwrap_or_else(|| panic!("respuesta sin tools: {response}"))
+            .unwrap_or_else(|| panic!("response without tools: {response}"))
     }
 
-    /// Llama a una tool con [`TOKEN`]. Un fallo de protocolo (p. ej., tool desconocida)
-    /// detiene la prueba.
+    /// Calls a tool with [`TOKEN`]. A protocol failure (e.g., unknown tool) stops the test.
     pub async fn call_tool(&self, name: &str, arguments: Value) -> ToolOutput {
         let response = self
             .rpc(
@@ -126,14 +125,14 @@ impl McpTestClient {
             )
             .await;
         let result = &response["result"];
-        assert!(result.is_object(), "respuesta sin resultado: {response}");
+        assert!(result.is_object(), "response without result: {response}");
         ToolOutput {
             is_error: result["isError"] == true,
             content: result["structuredContent"].clone(),
         }
     }
 
-    /// Respuesta JSON-RPC completa (`result` o `error`) con [`TOKEN`].
+    /// Full JSON-RPC response (`result` or `error`) with [`TOKEN`].
     pub async fn rpc(&self, method: &str, params: Value) -> Value {
         let response = self
             .send(request(
@@ -145,13 +144,13 @@ impl McpTestClient {
         json_body(response).await
     }
 
-    /// Envía una petición HTTP arbitraria, para comprobar la autorización.
+    /// Sends an arbitrary HTTP request, to check the authorization.
     pub async fn send(&self, request: Request<Body>) -> Response<Body> {
         self.router.clone().oneshot(request).await.unwrap()
     }
 }
 
-/// `POST /mcp` con las cabeceras de un cliente MCP y, si se indica, el token.
+/// `POST /mcp` with the headers of an MCP client and, if given, the token.
 pub fn request(token: Option<&str>, body: Value) -> Request<Body> {
     let mut request = Request::post("/mcp")
         .header(header::HOST, "localhost")
@@ -164,7 +163,7 @@ pub fn request(token: Option<&str>, body: Value) -> Request<Body> {
     request.body(Body::from(body.to_string())).unwrap()
 }
 
-/// Cuerpo JSON de una respuesta.
+/// JSON body of a response.
 pub async fn json_body(response: Response<Body>) -> Value {
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
     serde_json::from_slice(&bytes).unwrap_or(Value::Null)
@@ -182,7 +181,7 @@ impl TokenVerifier for FixedTokens {
         Box::pin(async move {
             Ok(VerifiedToken {
                 identity: AuthIdentity::new("https://issuer.test", "test-subject", None)
-                    .expect("identidad de prueba"),
+                    .expect("test identity"),
                 scopes,
             })
         })

@@ -1,22 +1,22 @@
-# Comprobaciones de wx-api. `just` sin argumentos lista las recetas.
+# wx-api checks. `just` with no arguments lists the recipes.
 #
-# Herramientas: cargo-hack y cargo-semver-checks (`cargo install --locked cargo-hack
-# cargo-semver-checks`), rustup, y Docker para `test-postgres`.
+# Tools: cargo-hack, cargo-semver-checks and cargo-deny (`cargo install --locked cargo-hack
+# cargo-semver-checks cargo-deny`), rustup, and Docker for `test-postgres`.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# MSRV declarada en Cargo.toml.
+# MSRV declared in Cargo.toml.
 msrv := `sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml`
 version := `sed -n '0,/^version = "\(.*\)"$/s//\1/p' Cargo.toml`
 
 default:
     @just --list
 
-# Activa los hooks versionados de .githooks (una vez por clon).
+# Enables the versioned hooks in .githooks (once per clone).
 hooks:
     git config core.hooksPath .githooks
 
-# Comprueba la política de autoría (CONTRIBUTING.md) en los commits de la rama actual.
+# Checks the authorship policy (CONTRIBUTING.md) on the commits of the current branch.
 authorship:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -26,61 +26,65 @@ authorship:
         git log -1 --format=%B "$commit" > "$message"
         AUTHOR_IDENT=$(git log -1 --format='%an <%ae>' "$commit") \
         COMMITTER_IDENT=$(git log -1 --format='%cn <%ce>' "$commit") \
-            .githooks/commit-msg "$message" || { echo "en el commit $commit" >&2; exit 1; }
+            .githooks/commit-msg "$message" || { echo "in commit $commit" >&2; exit 1; }
     done
-    echo "Política de autoría: $(git rev-list --count HEAD) commits correctos."
+    echo "Authorship policy: $(git rev-list --count HEAD) commits OK"
 
-# Formato, clippy (con y sin features) y pruebas sin PostgreSQL.
+# Formatting, clippy (with and without features) and tests without PostgreSQL.
 check:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace --all-features
 
-# Clippy en cada combinación de features (deben ser aditivas).
+# Clippy on every feature combination (features must be additive).
 features:
     cargo hack clippy -p wx-api --feature-powerset --exclude-features default --no-dev-deps -- -D warnings
 
-# Pruebas con la MSRV (instala el toolchain si falta).
+# Tests with the MSRV (installs the toolchain if missing).
 msrv:
     rustup toolchain install {{msrv}} --profile minimal
     cargo +{{msrv}} test --workspace --all-features
 
-# Rustdoc sin avisos (también los elementos privados) y empaquetado de wx-api.
+# Rustdoc without warnings (private items included) and packaging of wx-api.
 docs:
     RUSTDOCFLAGS="-D warnings" cargo doc -p wx-api --all-features --no-deps
     RUSTDOCFLAGS="-D warnings" cargo doc -p wx-api --all-features --no-deps --document-private-items
     cargo package -p wx-api --allow-dirty --no-verify
 
-# API pública de wx-api frente a la versión anterior (por defecto, la última etiqueta wx-api-v*).
+# Public API of wx-api against the previous version (by default, the latest wx-api-v* tag).
 semver baseline=`git describe --tags --match 'wx-api-v*' --abbrev=0 2>/dev/null || true`:
-    @test -n "{{baseline}}" || { echo "No hay etiqueta wx-api-v*: etiquetar la versión anterior o usar 'just semver <commit>'"; exit 1; }
+    @test -n "{{baseline}}" || { echo "No wx-api-v* tag: tag the previous version or use 'just semver <commit>'"; exit 1; }
     cargo semver-checks -p wx-api --baseline-rev {{baseline}}
 
-# pg-schema-diff y cornucopia se buscan en PATH o en PG_SCHEMA_DIFF / CORNUCOPIA.
-# Pruebas ignoradas contra un PostgreSQL 18 desechable en Docker, que se borra al terminar.
+# pg-schema-diff and cornucopia are looked up in PATH or in PG_SCHEMA_DIFF / CORNUCOPIA.
+# Ignored tests against a disposable PostgreSQL 18 in Docker, removed when done.
 test-postgres port="55418":
     #!/usr/bin/env bash
     set -euo pipefail
     name="wx-api-pg18-$$"
     docker run -d --rm --name "$name" -e POSTGRES_PASSWORD=postgres -p "{{port}}:5432" postgres:18 > /dev/null
     trap 'docker stop "$name" > /dev/null' EXIT
-    # La imagen arranca un servidor temporal para initdb: esperar al segundo «ready».
+    # The image starts a temporary server for initdb: wait for the second «ready».
     for _ in $(seq 60); do
         ready=$(docker logs "$name" 2>&1 | grep -c 'ready to accept connections' || true)
         [ "$ready" -ge 2 ] && break
         sleep 1
     done
-    [ "$ready" -ge 2 ] || { echo "PostgreSQL no arrancó en 60 s"; exit 1; }
+    [ "$ready" -ge 2 ] || { echo "PostgreSQL did not start within 60 s"; exit 1; }
     TEST_DATABASE_URL="postgres://postgres:postgres@localhost:{{port}}/postgres" \
-        cargo test --workspace --all-features -- --ignored
+        cargo test --workspace --all-features --lib --tests -- --ignored
 
-# El CHANGELOG tiene una sección fechada para la versión de Cargo.toml.
+# The CHANGELOG has a dated section for the version in Cargo.toml.
 changelog:
     @grep -Eq '^## \[{{version}}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$' CHANGELOG.md \
-        || { echo "CHANGELOG sin '## [{{version}}] - AAAA-MM-DD': renombrar «Sin publicar» al publicar"; exit 1; }
-    @echo "CHANGELOG con la sección de {{version}}"
+        || { echo "CHANGELOG lacks '## [{{version}}] - YYYY-MM-DD': rename \"Unreleased\" when releasing"; exit 1; }
+    @echo "CHANGELOG has the {{version}} section"
 
-# Todo, antes de etiquetar wx-api-v<versión>.
-release-check: authorship check features msrv docs semver test-postgres changelog
-    @echo "wx-api {{version}} lista: etiquetar con 'git tag wx-api-v{{version}}'"
+# Dependency advisories (RustSec) and licenses, with deny.toml.
+deny:
+    cargo deny --all-features check advisories licenses
+
+# Everything, before tagging wx-api-v<version>.
+release-check: authorship check features msrv docs semver deny test-postgres changelog
+    @echo "wx-api {{version}} ready: tag with 'git tag wx-api-v{{version}}'"

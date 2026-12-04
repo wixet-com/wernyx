@@ -1,15 +1,16 @@
-//! Verificador JWT con claves públicas de un JWKS (feature `auth-jwt`).
+//! JWT verifier with public keys from a JWKS (feature `auth-jwt`).
 //!
-//! Un único algoritmo, fijado por configuración ([`JwtAlgorithm`]): nunca se lee del token
-//! ni se prueban alternativas. `none` y los algoritmos simétricos (HS*) no existen aquí.
-//! Presets: [`JwtConfig::better_auth`] (EdDSA) y [`JwtConfig::cognito`] (RS256). Ver
+//! A single algorithm, fixed by configuration ([`JwtAlgorithm`]): it is never read from the
+//! token and no alternatives are tried. `none` and symmetric algorithms (HS*) do not exist here.
+//! Presets: [`JwtConfig::better_auth`] (EdDSA) and [`JwtConfig::cognito`] (RS256). See
 //! [`guides::authentication`](crate::guides::authentication).
 
 use std::{
     collections::HashMap,
     net::IpAddr,
     str::FromStr,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    sync::{Arc, PoisonError, RwLock},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use crate::error::{ConfigError, ensure_config};
@@ -20,7 +21,11 @@ use jsonwebtoken::{
     jwk::{AlgorithmParameters, EllipticCurve, Jwk},
 };
 use serde_json::{Map, Value};
-use tokio::sync::Mutex;
+use tokio::{
+    sync::{Mutex, MutexGuard},
+    // Tokio's clock, so that tests can pause it; the same as `std` otherwise.
+    time::Instant,
+};
 
 use super::super::{AuthIdentity, AuthProfile, AuthenticationProvider, bearer_token};
 use crate::http::ApiError;
@@ -32,16 +37,19 @@ const MIN_RSA_BITS: usize = 2048;
 const MAX_RSA_BITS: usize = 8192;
 const UNKNOWN_KID_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
 const CLOCK_LEEWAY_SECONDS: u64 = 30;
+/// Default for [`JwtConfig::max_stale`].
+pub const DEFAULT_MAX_STALE: Duration = Duration::from_secs(3600);
+const MAX_STALE_LIMIT: Duration = Duration::from_secs(86_400);
 
-/// Algoritmo de firma aceptado. Cada uno exige su tipo de clave en el JWKS.
+/// Accepted signature algorithm. Each one requires its own key type in the JWKS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum JwtAlgorithm {
-    /// `EdDSA` con claves OKP/Ed25519 (Better Auth).
+    /// `EdDSA` with OKP/Ed25519 keys (Better Auth).
     EdDsa,
-    /// `RS256` con claves RSA de 2048 a 8192 bits (Cognito, Auth0, Keycloak, Entra ID…).
+    /// `RS256` with 2048- to 8192-bit RSA keys (Cognito, Auth0, Keycloak, Entra ID…).
     Rs256,
-    /// `ES256` con claves EC P-256.
+    /// `ES256` with EC P-256 keys.
     Es256,
 }
 
@@ -54,7 +62,7 @@ impl JwtAlgorithm {
         }
     }
 
-    /// Nombre en `alg` y en `AUTH_JWT_ALGORITHM`.
+    /// Name in `alg` and in `AUTH_JWT_ALGORITHM`.
     pub fn name(self) -> &'static str {
         match self {
             Self::EdDsa => "EdDSA",
@@ -75,7 +83,7 @@ impl JwtAlgorithm {
 impl FromStr for JwtAlgorithm {
     type Err = ConfigError;
 
-    /// Nombre exacto: `EdDSA`, `RS256` o `ES256`.
+    /// Exact name: `EdDSA`, `RS256` or `ES256`.
     fn from_str(value: &str) -> Result<Self, ConfigError> {
         [Self::EdDsa, Self::Rs256, Self::Es256]
             .into_iter()
@@ -83,20 +91,20 @@ impl FromStr for JwtAlgorithm {
             .ok_or_else(|| {
                 ConfigError::of(
                     "AUTH_JWT_ALGORITHM",
-                    "AUTH_JWT_ALGORITHM debe ser EdDSA, RS256 o ES256",
+                    "AUTH_JWT_ALGORITHM must be EdDSA, RS256 or ES256",
                 )
             })
     }
 }
 
-/// Claim que identifica a la aplicación destinataria del token.
+/// Claim that identifies the application the token is intended for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Audience {
-    /// `aud` debe contener este valor (estándar; ID tokens de Cognito).
+    /// `aud` must contain this value (standard; Cognito ID tokens).
     Aud(String),
-    /// `client_id` debe ser exactamente este valor; `aud` no se comprueba. Para emisores
-    /// cuyos access tokens no llevan `aud`, como Cognito.
+    /// `client_id` must be exactly this value; `aud` is not checked. For issuers whose
+    /// access tokens carry no `aud`, such as Cognito.
     ClientId(String),
 }
 
@@ -108,7 +116,7 @@ impl Audience {
     }
 }
 
-/// Nombres de los claims del perfil opcional ([`AuthProfile`]).
+/// Names of the optional profile claims ([`AuthProfile`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ProfileClaims {
@@ -125,38 +133,42 @@ impl Default for ProfileClaims {
     }
 }
 
-/// Tipo de token de Cognito que acepta la API; ver [`JwtConfig::cognito`].
+/// Cognito token type accepted by the API; see [`JwtConfig::cognito`].
 #[cfg(feature = "auth-cognito")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CognitoTokenUse {
-    /// Access token (`token_use=access`, `client_id`): el recomendado por AWS para APIs. No
-    /// lleva `name` ni `email` salvo que los añada un trigger *pre token generation*.
+    /// Access token (`token_use=access`, `client_id`): the one AWS recommends for APIs. It
+    /// carries no `name` or `email` unless a *pre token generation* trigger adds them.
     Access,
-    /// ID token (`token_use=id`, `aud`): incluye los atributos del usuario.
+    /// ID token (`token_use=id`, `aud`): includes the user's attributes.
     Id,
 }
 
-/// Configuración del verificador. Se valida sin acceder a la red.
+/// Verifier configuration. It is validated without network access.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct JwtConfig {
     pub algorithm: JwtAlgorithm,
-    /// Valor exacto de `iss`.
+    /// Exact value of `iss`.
     pub issuer: String,
     pub audience: Audience,
-    /// HTTPS, salvo HTTP a loopback para desarrollo. Nunca se usan URLs del token.
+    /// HTTPS, except HTTP to loopback for development. URLs from the token are never used.
     pub jwks_url: String,
     pub profile_claims: ProfileClaims,
-    /// Claims de texto que deben tener exactamente ese valor (p. ej. `token_use`).
+    /// String claims that must have exactly that value (e.g. `token_use`).
     pub expected_claims: Vec<(String, String)>,
-    /// Vida de las claves en caché: 5–3600 s.
+    /// Lifetime of cached keys: 5–3600 s.
     pub cache_ttl: Duration,
-    /// Tiempo máximo de cada descarga del JWKS: hasta 60 s.
+    /// How long an expired key is still accepted while the JWKS cannot be refreshed: 0–86400
+    /// s. Zero rejects expired keys (`503` while the issuer is down).
+    pub max_stale: Duration,
+    /// Maximum time for each JWKS download: up to 60 s.
     pub request_timeout: Duration,
 }
 
 impl JwtConfig {
-    /// Configuración con perfil `name`/`email`, caché de 300 s y descarga de 5 s.
+    /// Configuration with a `name`/`email` profile, a 300 s cache, expired keys accepted for
+    /// up to 1 h if the JWKS does not answer, and a 5 s download timeout.
     pub fn new(
         algorithm: JwtAlgorithm,
         issuer: impl Into<String>,
@@ -171,11 +183,12 @@ impl JwtConfig {
             profile_claims: ProfileClaims::default(),
             expected_claims: Vec::new(),
             cache_ttl: Duration::from_secs(300),
+            max_stale: DEFAULT_MAX_STALE,
             request_timeout: Duration::from_secs(5),
         }
     }
 
-    /// Better Auth (plugin JWT): EdDSA/Ed25519 y `aud`.
+    /// Better Auth (JWT plugin): EdDSA/Ed25519 and `aud`.
     #[cfg(feature = "auth-better-auth-jwt")]
     pub fn better_auth(
         issuer: impl Into<String>,
@@ -190,10 +203,10 @@ impl JwtConfig {
         )
     }
 
-    /// Amazon Cognito: RS256, issuer y JWKS derivados del user pool, cliente comprobado en
-    /// `client_id` (access) o `aud` (ID) y `token_use` exacto.
+    /// Amazon Cognito: RS256, issuer and JWKS derived from the user pool, client checked in
+    /// `client_id` (access) or `aud` (ID), and exact `token_use`.
     ///
-    /// `user_pool_id` tiene la forma `<región>_<id>`, p. ej. `eu-west-1_AbCdEf123`.
+    /// `user_pool_id` has the form `<region>_<id>`, e.g. `eu-west-1_AbCdEf123`.
     #[cfg(feature = "auth-cognito")]
     pub fn cognito(
         user_pool_id: &str,
@@ -212,7 +225,7 @@ impl JwtConfig {
             .ok_or_else(|| {
                 ConfigError::of(
                     "AUTH_COGNITO_USER_POOL_ID",
-                    "AUTH_COGNITO_USER_POOL_ID debe tener la forma <región>_<id>",
+                    "AUTH_COGNITO_USER_POOL_ID must have the form <region>_<id>",
                 )
             })?;
         ensure_config!(
@@ -220,7 +233,7 @@ impl JwtConfig {
                 && client_id.len() <= 128
                 && client_id.bytes().all(|b| b.is_ascii_alphanumeric()),
             "AUTH_COGNITO_CLIENT_ID",
-            "AUTH_COGNITO_CLIENT_ID no es válido"
+            "AUTH_COGNITO_CLIENT_ID is not valid"
         );
         let issuer = format!("https://cognito-idp.{region}.amazonaws.com/{user_pool_id}");
         let (audience, token_use) = match token_use {
@@ -243,16 +256,16 @@ impl JwtConfig {
         ensure_config!(
             bounded(&self.issuer),
             "AUTH_ISSUER",
-            "AUTH_ISSUER no es válido"
+            "AUTH_ISSUER is not valid"
         );
         ensure_config!(
             bounded(self.audience.value()),
             "AUTH_AUDIENCE",
-            "la audiencia del JWT no es válida"
+            "the JWT audience is not valid"
         );
         let claim_name = |name: &str| !name.is_empty() && name.len() <= 256;
         if !(claim_name(&self.profile_claims.name) && claim_name(&self.profile_claims.email)) {
-            return Err(ConfigError::new("los claims del perfil deben tener nombre"));
+            return Err(ConfigError::new("profile claims must have a name"));
         };
         if !(self
             .expected_claims
@@ -260,43 +273,48 @@ impl JwtConfig {
             .all(|(name, value)| claim_name(name) && bounded(value)))
         {
             return Err(ConfigError::new(
-                "los claims esperados deben tener nombre y valor",
+                "expected claims must have a name and a value",
             ));
         };
         ensure_config!(
             self.cache_ttl >= Duration::from_secs(5) && self.cache_ttl <= Duration::from_secs(3600),
             "AUTH_JWKS_CACHE_SECONDS",
-            "AUTH_JWKS_CACHE_SECONDS debe estar entre 5 y 3600"
+            "AUTH_JWKS_CACHE_SECONDS must be between 5 and 3600"
+        );
+        ensure_config!(
+            self.max_stale <= MAX_STALE_LIMIT,
+            "AUTH_JWKS_MAX_STALE_SECONDS",
+            "AUTH_JWKS_MAX_STALE_SECONDS must be between 0 and 86400"
         );
         ensure_config!(
             !self.request_timeout.is_zero() && self.request_timeout <= Duration::from_secs(60),
             "AUTH_HTTP_TIMEOUT_SECONDS",
-            "AUTH_HTTP_TIMEOUT_SECONDS debe estar entre 1 y 60"
+            "AUTH_HTTP_TIMEOUT_SECONDS must be between 1 and 60"
         );
 
         let url = reqwest::Url::parse(&self.jwks_url)
-            .map_err(|_| ConfigError::of("AUTH_JWKS_URL", "AUTH_JWKS_URL no es válida"))?;
+            .map_err(|_| ConfigError::of("AUTH_JWKS_URL", "AUTH_JWKS_URL is not valid"))?;
         ensure_config!(
             url.username().is_empty() && url.password().is_none(),
             "AUTH_JWKS_URL",
-            "AUTH_JWKS_URL no debe contener credenciales"
+            "AUTH_JWKS_URL must not contain credentials"
         );
         ensure_config!(
             url.query().is_none() && url.fragment().is_none(),
             "AUTH_JWKS_URL",
-            "AUTH_JWKS_URL no debe contener query ni fragmento"
+            "AUTH_JWKS_URL must not contain a query or fragment"
         );
         let local_http =
             url.scheme() == "http" && is_loopback_host(url.host_str().unwrap_or_default());
         ensure_config!(
             url.scheme() == "https" || local_http,
             "AUTH_JWKS_URL",
-            "AUTH_JWKS_URL debe usar HTTPS, salvo HTTP a loopback"
+            "AUTH_JWKS_URL must use HTTPS, except HTTP to loopback"
         );
         ensure_config!(
             url.host_str().is_some(),
             "AUTH_JWKS_URL",
-            "AUTH_JWKS_URL debe tener host"
+            "AUTH_JWKS_URL must have a host"
         );
         Ok(())
     }
@@ -324,30 +342,141 @@ fn is_loopback_host(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Provider que verifica `Authorization: Bearer` con [`JwtConfig`].
+/// Provider that verifies `Authorization: Bearer` with [`JwtConfig`].
 ///
-/// [`JwtProvider::new`] descarga el JWKS: un emisor inaccesible detiene el arranque. Después,
-/// las claves se refrescan al caducar la caché o ante un `kid` desconocido (como mucho una
-/// vez cada 30 s), con una sola descarga simultánea.
+/// [`JwtProvider::new`] downloads the JWKS: an unreachable issuer stops startup. After that:
+///
+/// - Keys are refreshed when the cache expires or when a token carries an unknown `kid` (at
+///   most once every 30 s), with a single download at a time.
+/// - An expired key is still accepted for [`JwtConfig::max_stale`] while the refresh fails or
+///   is in progress, so a JWKS outage does not take authentication down. A key that a
+///   successful refresh no longer publishes is rejected immediately.
+/// - [`JwtProvider::spawn_key_refresh`] refreshes ahead of expiry in a background task, so no
+///   request waits for the download. [`crate::run`] starts it with the HTTP runtime, not in
+///   Lambda, where the process is frozen between invocations.
 #[derive(Clone)]
 pub struct JwtProvider {
     config: JwtConfig,
     validation: Validation,
+    keys: Arc<KeySet>,
+}
+
+/// JWKS source and key cache shared by every clone of the provider.
+struct KeySet {
     client: reqwest::Client,
-    cache: std::sync::Arc<Mutex<KeyCache>>,
-    refresh: std::sync::Arc<Mutex<()>>,
+    url: String,
+    algorithm: JwtAlgorithm,
+    ttl: Duration,
+    max_stale: Duration,
+    /// Never held across an `.await`.
+    cache: RwLock<KeyCache>,
+    /// Single-flight guard for downloads.
+    refresh: Mutex<()>,
 }
 
 struct KeyCache {
     keys: HashMap<String, DecodingKey>,
+    /// Last successful download.
     fetched_at: Instant,
     last_unknown_refresh: Instant,
+    /// Last failed (or interrupted) download; cleared by a successful one.
     failed_refresh_at: Option<Instant>,
 }
 
+/// Result of looking a `kid` up in the cache without touching the network.
+enum Lookup {
+    Fresh(DecodingKey),
+    /// Expired but within `max_stale`. `backoff` means a refresh failed less than the
+    /// cooldown ago and must not be retried yet.
+    Stale {
+        key: DecodingKey,
+        backoff: bool,
+    },
+    /// Unknown `kid` in a fresh cache that was refreshed less than the cooldown ago.
+    Rejected,
+    /// The key can only come from a new download.
+    Refresh,
+}
+
+impl KeySet {
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, KeyCache> {
+        self.cache.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, KeyCache> {
+        self.cache.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lookup(&self, kid: &str) -> Lookup {
+        let cache = self.read();
+        let age = cache.fetched_at.elapsed();
+        let key = cache.keys.get(kid).cloned();
+        if age < self.ttl {
+            return match key {
+                Some(key) => Lookup::Fresh(key),
+                None if cache.last_unknown_refresh.elapsed() < UNKNOWN_KID_REFRESH_COOLDOWN => {
+                    Lookup::Rejected
+                }
+                None => Lookup::Refresh,
+            };
+        }
+        match key {
+            Some(key) if age < self.ttl.saturating_add(self.max_stale) => Lookup::Stale {
+                key,
+                backoff: cache
+                    .failed_refresh_at
+                    .is_some_and(|failed| failed.elapsed() < UNKNOWN_KID_REFRESH_COOLDOWN),
+            },
+            _ => Lookup::Refresh,
+        }
+    }
+
+    /// Key published by the last successful download.
+    fn current(&self, kid: &str) -> Option<DecodingKey> {
+        self.read().keys.get(kid).cloned()
+    }
+
+    /// Downloads the JWKS and replaces the cache. The caller holds `refresh`.
+    async fn refresh(&self, _single_flight: &MutexGuard<'_, ()>) -> Result<(), ()> {
+        // Mark the attempt as failed before the I/O: if the request that runs it is cancelled,
+        // the backoff still applies. Only a completed download clears it.
+        self.write().failed_refresh_at = Some(Instant::now());
+        match fetch_keys(&self.client, &self.url, self.algorithm).await {
+            Ok(keys) => {
+                let now = Instant::now();
+                let mut cache = self.write();
+                cache.keys = keys;
+                cache.fetched_at = now;
+                cache.last_unknown_refresh = now;
+                cache.failed_refresh_at = None;
+                Ok(())
+            }
+            Err(error) => {
+                tracing::warn!(
+                    error = crate::error::describe(&error),
+                    "Could not refresh the JWKS"
+                );
+                self.write().failed_refresh_at = Some(Instant::now());
+                Err(())
+            }
+        }
+    }
+
+    /// When the background task should refresh next: after the cooldown if the last attempt
+    /// failed, otherwise at 80 % of the cache lifetime.
+    fn next_refresh(&self) -> Instant {
+        let cache = self.read();
+        match cache.failed_refresh_at {
+            Some(failed) => failed + UNKNOWN_KID_REFRESH_COOLDOWN,
+            None => cache.fetched_at + self.ttl.mul_f64(0.8),
+        }
+    }
+}
+
 impl JwtProvider {
-    /// Valida la configuración ([`crate::Error::Configuration`]) y descarga el JWKS
-    /// ([`crate::Error::AuthenticationUnavailable`] si no responde o no tiene claves válidas).
+    /// Validates the configuration ([`crate::Error::Configuration`]) and downloads the JWKS
+    /// ([`crate::Error::AuthenticationUnavailable`] if it does not answer or has no usable
+    /// keys).
     pub async fn new(config: JwtConfig) -> Result<Self, crate::Error> {
         config.validate()?;
         let client = reqwest::Client::builder()
@@ -361,43 +490,88 @@ impl JwtProvider {
         let now = Instant::now();
         Ok(Self {
             validation: validation(&config),
+            keys: Arc::new(KeySet {
+                client,
+                url: config.jwks_url.clone(),
+                algorithm: config.algorithm,
+                ttl: config.cache_ttl,
+                max_stale: config.max_stale,
+                cache: RwLock::new(KeyCache {
+                    keys,
+                    fetched_at: now,
+                    // Permit an immediate refresh for a genuinely rotated key after startup.
+                    last_unknown_refresh: now
+                        .checked_sub(UNKNOWN_KID_REFRESH_COOLDOWN)
+                        .unwrap_or(now),
+                    failed_refresh_at: None,
+                }),
+                refresh: Mutex::new(()),
+            }),
             config,
-            client,
-            cache: std::sync::Arc::new(Mutex::new(KeyCache {
-                keys,
-                fetched_at: now,
-                // Permit an immediate refresh for a genuinely rotated key after startup.
-                last_unknown_refresh: now.checked_sub(UNKNOWN_KID_REFRESH_COOLDOWN).unwrap_or(now),
-                failed_refresh_at: None,
-            })),
-            refresh: std::sync::Arc::new(Mutex::new(())),
         })
     }
 
-    async fn key_for(&self, kid: &str) -> Result<DecodingKey, ApiError> {
-        {
-            let cache = self.cache.lock().await;
-            if cache.fetched_at.elapsed() < self.config.cache_ttl {
-                if let Some(key) = cache.keys.get(kid) {
-                    return Ok(key.clone());
-                }
-                if cache.last_unknown_refresh.elapsed() < UNKNOWN_KID_REFRESH_COOLDOWN {
-                    return Err(ApiError::Unauthorized);
+    /// Starts a Tokio task that refreshes the keys before the cache expires (and retries every
+    /// 30 s while the issuer fails), so requests never wait for the download. It ends when the
+    /// last clone of the provider is dropped.
+    ///
+    /// For long-lived processes such as the HTTP server; [`crate::run`] calls it for
+    /// `.auth()`. Do not use it in Lambda: the process is frozen between invocations and the
+    /// refresh happens during a request anyway. Must be called inside a Tokio runtime.
+    pub fn spawn_key_refresh(&self) {
+        let keys = Arc::downgrade(&self.keys);
+        tokio::spawn(async move {
+            loop {
+                let Some(next) = keys.upgrade().map(|keys| keys.next_refresh()) else {
+                    return;
+                };
+                tokio::time::sleep_until(next).await;
+                let Some(keys) = keys.upgrade() else {
+                    return;
+                };
+                // Wait for a refresh already in progress instead of starting another one, then
+                // check again: it may have made this one unnecessary.
+                let guard = keys.refresh.lock().await;
+                if keys.next_refresh() <= Instant::now() {
+                    let _ = keys.refresh(&guard).await;
                 }
             }
+        });
+    }
+
+    async fn key_for(&self, kid: &str) -> Result<DecodingKey, ApiError> {
+        match self.keys.lookup(kid) {
+            Lookup::Fresh(key) => return Ok(key),
+            Lookup::Rejected => return Err(ApiError::Unauthorized),
+            Lookup::Stale { key, backoff } => {
+                // An expired key never makes a request wait for another one's download, nor
+                // retries a failing issuer before the cooldown.
+                if backoff {
+                    return Ok(key);
+                }
+                let Ok(guard) = self.keys.refresh.try_lock() else {
+                    return Ok(key);
+                };
+                return match self.keys.refresh(&guard).await {
+                    // A key the issuer no longer publishes has been withdrawn.
+                    Ok(()) => self.keys.current(kid).ok_or(ApiError::Unauthorized),
+                    Err(()) => Ok(key),
+                };
+            }
+            Lookup::Refresh => {}
         }
 
-        let _refresh_guard = self.refresh.lock().await;
+        let guard = self.keys.refresh.lock().await;
+        // Another request may have refreshed while this one waited.
+        match self.keys.lookup(kid) {
+            Lookup::Fresh(key) | Lookup::Stale { key, .. } => return Ok(key),
+            Lookup::Rejected => return Err(ApiError::Unauthorized),
+            Lookup::Refresh => {}
+        }
         {
-            let mut cache = self.cache.lock().await;
-            let expired = cache.fetched_at.elapsed() >= self.config.cache_ttl;
-            if !expired {
-                if let Some(key) = cache.keys.get(kid) {
-                    return Ok(key.clone());
-                }
-                if cache.last_unknown_refresh.elapsed() < UNKNOWN_KID_REFRESH_COOLDOWN {
-                    return Err(ApiError::Unauthorized);
-                }
+            let mut cache = self.keys.write();
+            if cache.fetched_at.elapsed() < self.keys.ttl {
+                // Unknown `kid` with fresh keys: counts towards the cooldown.
                 cache.last_unknown_refresh = Instant::now();
             } else if cache
                 .failed_refresh_at
@@ -405,36 +579,11 @@ impl JwtProvider {
             {
                 return Err(ApiError::AuthenticationUnavailable);
             }
-            // Proteger también la cancelación de una petición durante el I/O:
-            // solo un refresco completado correctamente limpia este backoff.
-            cache.failed_refresh_at = Some(Instant::now());
         }
-
-        match fetch_keys(&self.client, &self.config.jwks_url, self.config.algorithm).await {
-            Ok(keys) => {
-                let mut cache = self.cache.lock().await;
-                cache.keys = keys;
-                let now = Instant::now();
-                cache.fetched_at = now;
-                cache.last_unknown_refresh = now;
-                cache.failed_refresh_at = None;
-            }
-            Err(error) => {
-                tracing::warn!(
-                    error = crate::error::describe(&error),
-                    "No se pudo refrescar el JWKS"
-                );
-                self.cache.lock().await.failed_refresh_at = Some(Instant::now());
-                return Err(ApiError::AuthenticationUnavailable);
-            }
+        match self.keys.refresh(&guard).await {
+            Ok(()) => self.keys.current(kid).ok_or(ApiError::Unauthorized),
+            Err(()) => Err(ApiError::AuthenticationUnavailable),
         }
-        self.cache
-            .lock()
-            .await
-            .keys
-            .get(kid)
-            .cloned()
-            .ok_or(ApiError::Unauthorized)
     }
 }
 
@@ -451,8 +600,8 @@ impl AuthenticationProvider for JwtProvider {
 }
 
 impl JwtProvider {
-    /// Cabecera y claims de un token firmado con el algoritmo y las claves configurados y
-    /// válido según `validation` (`exp`, `nbf`, `iss`, `aud`).
+    /// Header and claims of a token signed with the configured algorithm and keys and
+    /// valid according to `validation` (`exp`, `nbf`, `iss`, `aud`).
     async fn verified_claims(
         &self,
         token: &str,
@@ -474,8 +623,8 @@ impl JwtProvider {
         Ok((header, claims))
     }
 
-    /// Verificador de access tokens OAuth emitidos para `resource` (RFC 8707/9068), con el
-    /// mismo issuer, algoritmo y caché de claves que este provider. Lo usa el servidor MCP.
+    /// Verifier for OAuth access tokens issued for `resource` (RFC 8707/9068), with the
+    /// same issuer, algorithm and key cache as this provider. Used by the MCP server.
     #[cfg(feature = "mcp")]
     pub(crate) fn resource_verifier(&self, resource: &str) -> ResourceVerifier {
         let mut validation = validation(&self.config);
@@ -488,18 +637,18 @@ impl JwtProvider {
         }
     }
 
-    /// El issuer exacto que firma los tokens.
+    /// The exact issuer that signs the tokens.
     #[cfg(feature = "mcp")]
     pub(crate) fn issuer(&self) -> &str {
         &self.config.issuer
     }
 
-    /// Identidad de los claims ya verificados por firma, `exp`, `nbf`, `iss` y `aud`.
+    /// Identity from claims already verified for signature, `exp`, `nbf`, `iss` and `aud`.
     ///
-    /// `check_client` aplica [`Audience::ClientId`]; un access token para otro recurso lo
-    /// emite el cliente OAuth que lo pidió, así que allí no se comprueba.
+    /// `check_client` applies [`Audience::ClientId`]; an access token for another resource is
+    /// issued to the OAuth client that requested it, so it is not checked there.
     fn identity(&self, claims: &Map<String, Value>, check_client: bool) -> Option<AuthIdentity> {
-        // Ausente → `None`; presente con otro tipo → token rechazado.
+        // Absent → `None`; present with another type → token rejected.
         let text = |name: &str| -> Result<Option<String>, ()> {
             match claims.get(name) {
                 None => Ok(None),
@@ -537,7 +686,7 @@ impl JwtProvider {
     }
 }
 
-/// Verificador de access tokens de un recurso; ver [`JwtProvider::resource_verifier`].
+/// Verifier for a resource's access tokens; see [`JwtProvider::resource_verifier`].
 #[cfg(feature = "mcp")]
 #[derive(Clone)]
 pub(crate) struct ResourceVerifier {
@@ -547,10 +696,10 @@ pub(crate) struct ResourceVerifier {
 
 #[cfg(feature = "mcp")]
 impl ResourceVerifier {
-    /// Exige, además de firma, issuer y caducidad: `aud` con el recurso, cabecera
-    /// `typ: at+jwt` (RFC 9068, para no aceptar ID tokens ni JWT de sesión) y un usuario
-    /// como `sub`. Un token `client_credentials` lleva el cliente como `sub` (RFC 9068
-    /// §2.2): no representa a ningún usuario y se rechaza.
+    /// Requires, in addition to signature, issuer and expiry: `aud` with the resource, a
+    /// `typ: at+jwt` header (RFC 9068, so that ID tokens and session JWTs are not accepted)
+    /// and a user as `sub`. A `client_credentials` token carries the client as `sub` (RFC 9068
+    /// §2.2): it represents no user and is rejected.
     pub(crate) async fn verify(&self, token: &str) -> Result<crate::mcp::VerifiedToken, ApiError> {
         let (header, claims) = self
             .provider
@@ -595,7 +744,7 @@ fn validation(config: &JwtConfig) -> Validation {
             validation.set_audience(&[audience.as_str()]);
             validation.required_spec_claims.insert("aud".into());
         }
-        // `client_id` se comprueba en `identity`.
+        // `client_id` is checked in `identity`.
         Audience::ClientId(_) => validation.validate_aud = false,
     }
     validation
@@ -655,9 +804,9 @@ async fn fetch_keys(
     Ok(output)
 }
 
-/// Si la clave sirve para verificar `algorithm`. Las demás (otro tipo, curva o `alg`, uso de
-/// cifrado) se ignoran: un JWKS puede publicar claves para otros fines. Una clave aplicable
-/// pero mal formada o débil hace fallar la descarga completa.
+/// Whether the key can verify `algorithm`. Others (another type, curve or `alg`, encryption
+/// use) are ignored: a JWKS may publish keys for other purposes. An applicable but malformed
+/// or weak key fails the whole download.
 fn applicable_key(value: &Value, algorithm: JwtAlgorithm) -> bool {
     let Some(object) = value.as_object() else {
         return false;
@@ -740,7 +889,7 @@ fn validated_decoding_key(jwk: &Jwk, algorithm: JwtAlgorithm) -> anyhow::Result<
     Ok(DecodingKey::from_jwk(jwk)?)
 }
 
-/// Base64url sin relleno y en forma canónica.
+/// Base64url without padding and in canonical form.
 fn canonical(value: &str) -> anyhow::Result<Vec<u8>> {
     let decoded = URL_SAFE_NO_PAD.decode(value)?;
     anyhow::ensure!(
@@ -928,6 +1077,11 @@ mod tests {
         cfg.cache_ttl = Duration::from_secs(60);
         cfg.request_timeout = Duration::ZERO;
         assert!(cfg.validate().is_err());
+        cfg.request_timeout = Duration::from_secs(5);
+        cfg.max_stale = Duration::from_secs(86_401);
+        assert!(cfg.validate().is_err());
+        cfg.max_stale = Duration::ZERO;
+        assert!(cfg.validate().is_ok());
     }
 
     #[tokio::test]
@@ -980,9 +1134,10 @@ mod tests {
         let provider = test_provider_with_config(cfg);
         let jwk: Jwk = serde_json::from_value(ed_jwk("ed-key")).unwrap();
         provider
+            .keys
             .cache
-            .lock()
-            .await
+            .write()
+            .unwrap()
             .keys
             .insert("ed-key".into(), DecodingKey::from_jwk(&jwk).unwrap());
         let now = SystemTime::now()
@@ -1027,7 +1182,7 @@ mod tests {
         }
     }
 
-    /// Clave aceptada para `algorithm` o motivo del rechazo (`None`: se ignora).
+    /// Key accepted for `algorithm`, or the reason for rejection (`None`: ignored).
     fn accepted(value: serde_json::Value, algorithm: JwtAlgorithm) -> Option<anyhow::Result<()>> {
         applicable_key(&value, algorithm).then(|| {
             let jwk: Jwk = serde_json::from_value(value)?;
@@ -1050,7 +1205,7 @@ mod tests {
                 .unwrap()
                 .is_ok()
         );
-        // Claves para otros fines: se ignoran sin invalidar el resto del JWKS.
+        // Keys for other purposes: ignored without invalidating the rest of the JWKS.
         for (field, value) in [
             ("crv", serde_json::json!("Ed448")),
             ("alg", serde_json::json!("RS256")),
@@ -1061,7 +1216,7 @@ mod tests {
             other[field] = value;
             assert!(accepted(other, JwtAlgorithm::EdDsa).is_none(), "{field}");
         }
-        // Claves aplicables mal formadas: error.
+        // Malformed applicable keys: error.
         for x in ["AQ", "pu6f8SrPGnFHhQgfOGTN33idLdGpw7oMXynAisjZQKU="] {
             let mut invalid = valid.clone();
             invalid["x"] = serde_json::json!(x);
@@ -1069,42 +1224,169 @@ mod tests {
         }
         assert!(accepted(serde_json::json!({"kty":"RSA"}), JwtAlgorithm::EdDsa).is_none());
         assert!(accepted(serde_json::json!({"kty":"oct"}), JwtAlgorithm::EdDsa).is_none());
-        // La clave Ed25519 no sirve para los otros algoritmos.
+        // The Ed25519 key is not valid for the other algorithms.
         assert!(accepted(valid.clone(), JwtAlgorithm::Rs256).is_none());
         assert!(accepted(valid, JwtAlgorithm::Es256).is_none());
     }
 
+    /// Makes the cache look downloaded `age` ago.
+    fn age_cache(provider: &JwtProvider, age: Duration) {
+        provider.keys.cache.write().unwrap().fetched_at = Instant::now() - age;
+    }
+
     #[tokio::test]
-    async fn failed_expiry_refresh_is_cooled_down_and_never_uses_stale_key() {
+    async fn failed_expiry_refresh_serves_the_stale_key_and_is_cooled_down() {
         let server = mock_server(fixture_jwks("key-1")).await;
         let provider = JwtProvider::new(config(&server.url)).await.unwrap();
-        provider.cache.lock().await.fetched_at = Instant::now() - Duration::from_secs(61);
+        age_cache(&provider, Duration::from_secs(61));
         *server.state.status.write().unwrap() = StatusCode::SERVICE_UNAVAILABLE;
         let parts = bearer_parts(&fixture_token("key-1", None));
 
-        assert!(matches!(
-            provider.authenticate(&parts).await,
-            Err(ApiError::AuthenticationUnavailable)
-        ));
+        // The issuer is down: the expired key keeps authenticating.
+        assert!(provider.authenticate(&parts).await.is_ok());
         assert_eq!(server.state.requests.load(Ordering::SeqCst), 2);
-        assert!(matches!(
-            provider.authenticate(&parts).await,
-            Err(ApiError::AuthenticationUnavailable)
-        ));
+        // Within the cooldown it does not retry the download.
+        assert!(provider.authenticate(&parts).await.is_ok());
         assert_eq!(server.state.requests.load(Ordering::SeqCst), 2);
 
         *server.state.status.write().unwrap() = StatusCode::OK;
-        provider.cache.lock().await.failed_refresh_at =
+        provider.keys.cache.write().unwrap().failed_refresh_at =
             Some(Instant::now() - UNKNOWN_KID_REFRESH_COOLDOWN);
         assert!(provider.authenticate(&parts).await.is_ok());
         assert_eq!(server.state.requests.load(Ordering::SeqCst), 3);
+        assert!(matches!(provider.keys.lookup("key-1"), Lookup::Fresh(_)));
+    }
+
+    #[tokio::test]
+    async fn keys_older_than_max_stale_are_not_used() {
+        let server = mock_server(fixture_jwks("key-1")).await;
+        let mut cfg = config(&server.url);
+        cfg.max_stale = Duration::from_secs(120);
+        let provider = JwtProvider::new(cfg).await.unwrap();
+        *server.state.status.write().unwrap() = StatusCode::SERVICE_UNAVAILABLE;
+        let parts = bearer_parts(&fixture_token("key-1", None));
+
+        age_cache(&provider, Duration::from_secs(60 + 121));
+        assert!(matches!(
+            provider.authenticate(&parts).await,
+            Err(ApiError::AuthenticationUnavailable)
+        ));
+        assert!(matches!(
+            provider.authenticate(&parts).await,
+            Err(ApiError::AuthenticationUnavailable)
+        ));
+        assert_eq!(server.state.requests.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn zero_max_stale_never_uses_an_expired_key() {
+        let server = mock_server(fixture_jwks("key-1")).await;
+        let mut cfg = config(&server.url);
+        cfg.max_stale = Duration::ZERO;
+        let provider = JwtProvider::new(cfg).await.unwrap();
+        age_cache(&provider, Duration::from_secs(61));
+        *server.state.status.write().unwrap() = StatusCode::SERVICE_UNAVAILABLE;
+        assert!(matches!(
+            provider
+                .authenticate(&bearer_parts(&fixture_token("key-1", None)))
+                .await,
+            Err(ApiError::AuthenticationUnavailable)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_key_withdrawn_by_a_successful_refresh_is_rejected_at_once() {
+        let server = mock_server(fixture_jwks("key-1")).await;
+        let provider = JwtProvider::new(config(&server.url)).await.unwrap();
+        age_cache(&provider, Duration::from_secs(61));
+        *server.state.body.write().unwrap() = serde_json::to_vec(&fixture_jwks("key-2")).unwrap();
+        assert!(matches!(
+            provider
+                .authenticate(&bearer_parts(&fixture_token("key-1", None)))
+                .await,
+            Err(ApiError::Unauthorized)
+        ));
+        assert!(
+            provider
+                .authenticate(&bearer_parts(&fixture_token("key-2", None)))
+                .await
+                .is_ok()
+        );
+        assert_eq!(server.state.requests.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn requests_do_not_wait_for_a_refresh_in_progress_while_the_key_is_stale() {
+        let server = mock_server(fixture_jwks("key-1")).await;
+        let provider = JwtProvider::new(config(&server.url)).await.unwrap();
+        age_cache(&provider, Duration::from_secs(61));
+        server.state.stall.store(true, Ordering::SeqCst);
+        let token = fixture_token("key-1", None);
+        let refreshing = provider.clone();
+        let parts = bearer_parts(&token);
+        let first = tokio::spawn(async move { refreshing.authenticate(&parts).await });
+        server.state.started.notified().await;
+
+        let result = tokio::time::timeout(
+            Duration::from_millis(250),
+            provider.authenticate(&bearer_parts(&token)),
+        )
+        .await;
+        assert!(result.is_ok_and(|result| result.is_ok()));
+        server.state.release.notify_one();
+        assert!(first.await.unwrap().is_ok());
+        assert_eq!(server.state.requests.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_refresh_renews_keys_before_they_expire_and_stops_with_the_provider() {
+        let server = mock_server(fixture_jwks("key-1")).await;
+        let provider = JwtProvider::new(config(&server.url)).await.unwrap();
+        let requests = || server.state.requests.load(Ordering::SeqCst);
+        let failed = || provider.keys.read().failed_refresh_at.is_some();
+        provider.spawn_key_refresh();
+
+        // At 80 % of the 60 s lifetime, before any request finds the cache expired.
+        tokio::time::sleep(Duration::from_secs(47)).await;
+        assert_eq!(requests(), 1);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        wait_until(|| requests() == 2 && !failed()).await;
+        assert!(matches!(provider.keys.lookup("key-1"), Lookup::Fresh(_)));
+
+        // Failures are retried after the cooldown, not in a loop.
+        *server.state.status.write().unwrap() = StatusCode::SERVICE_UNAVAILABLE;
+        tokio::time::sleep(Duration::from_secs(49)).await;
+        wait_until(|| requests() == 3 && failed()).await;
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert_eq!(requests(), 3);
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        wait_until(|| requests() == 4).await;
+
+        // The task does not keep the provider alive.
+        drop(provider);
+        *server.state.status.write().unwrap() = StatusCode::OK;
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(requests(), 4);
+    }
+
+    /// Lets real socket I/O progress while the clock is paused: yielding keeps the runtime busy,
+    /// so it does not jump to the next timer (such as the download timeout).
+    async fn wait_until(condition: impl Fn() -> bool) {
+        for _ in 0..2000 {
+            if condition() {
+                return;
+            }
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("condition not reached");
     }
 
     #[tokio::test]
     async fn concurrent_expiry_refresh_is_singleflight() {
         let server = mock_server(fixture_jwks("key-1")).await;
         let provider = JwtProvider::new(config(&server.url)).await.unwrap();
-        provider.cache.lock().await.fetched_at = Instant::now() - Duration::from_secs(61);
+        age_cache(&provider, Duration::from_secs(61));
         let token = fixture_token("key-1", None);
         let mut tasks = Vec::new();
         for _ in 0..12 {
@@ -1121,10 +1403,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancelled_refresh_keeps_backoff_and_does_not_accept_expired_keys() {
+    async fn cancelled_refresh_keeps_backoff_and_serves_the_stale_key() {
         let server = mock_server(fixture_jwks("key-1")).await;
         let provider = JwtProvider::new(config(&server.url)).await.unwrap();
-        provider.cache.lock().await.fetched_at = Instant::now() - Duration::from_secs(61);
+        age_cache(&provider, Duration::from_secs(61));
+        server.state.stall.store(true, Ordering::SeqCst);
+        let cancelled_provider = provider.clone();
+        let token = fixture_token("key-1", None);
+        let parts = bearer_parts(&token);
+        let task = tokio::spawn(async move { cancelled_provider.authenticate(&parts).await });
+        server.state.started.notified().await;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        let parts = bearer_parts(&token);
+        let result =
+            tokio::time::timeout(Duration::from_millis(250), provider.authenticate(&parts)).await;
+        assert!(result.is_ok_and(|result| result.is_ok()));
+        assert_eq!(server.state.requests.load(Ordering::SeqCst), 2);
+        server.state.release.notify_one();
+    }
+
+    #[tokio::test]
+    async fn cancelled_refresh_keeps_backoff_once_keys_are_too_old() {
+        let server = mock_server(fixture_jwks("key-1")).await;
+        let mut cfg = config(&server.url);
+        cfg.max_stale = Duration::ZERO;
+        let provider = JwtProvider::new(cfg).await.unwrap();
+        age_cache(&provider, Duration::from_secs(61));
         server.state.stall.store(true, Ordering::SeqCst);
         let cancelled_provider = provider.clone();
         let token = fixture_token("key-1", None);
@@ -1242,16 +1547,22 @@ mod tests {
 
     fn test_provider_with_config(config: JwtConfig) -> JwtProvider {
         JwtProvider {
-            client: reqwest::Client::new(),
             validation: validation(&config),
+            keys: Arc::new(KeySet {
+                client: reqwest::Client::new(),
+                url: config.jwks_url.clone(),
+                algorithm: config.algorithm,
+                ttl: config.cache_ttl,
+                max_stale: config.max_stale,
+                cache: std::sync::RwLock::new(KeyCache {
+                    keys: HashMap::new(),
+                    fetched_at: Instant::now(),
+                    last_unknown_refresh: Instant::now(),
+                    failed_refresh_at: None,
+                }),
+                refresh: Mutex::new(()),
+            }),
             config,
-            refresh: std::sync::Arc::new(Mutex::new(())),
-            cache: std::sync::Arc::new(Mutex::new(KeyCache {
-                keys: HashMap::new(),
-                fetched_at: Instant::now(),
-                last_unknown_refresh: Instant::now(),
-                failed_refresh_at: None,
-            })),
         }
     }
 
@@ -1280,7 +1591,13 @@ mod tests {
         let provider = test_provider();
         let jwk: Jwk = serde_json::from_value(ed_jwk("key-1")).unwrap();
         let key = DecodingKey::from_jwk(&jwk).unwrap();
-        provider.cache.lock().await.keys.insert("key-1".into(), key);
+        provider
+            .keys
+            .cache
+            .write()
+            .unwrap()
+            .keys
+            .insert("key-1".into(), key);
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1352,7 +1669,7 @@ mod tests {
                     provider.authenticate(&parts).await,
                     Err(ApiError::Unauthorized)
                 ),
-                "claim obligatorio ausente: {missing}"
+                "required claim missing: {missing}"
             );
         }
         for subject in ["", "\u{0000}"] {
@@ -1387,9 +1704,10 @@ mod tests {
         let provider = test_provider();
         let jwk: Jwk = serde_json::from_value(ed_jwk("key-1")).unwrap();
         provider
+            .keys
             .cache
-            .lock()
-            .await
+            .write()
+            .unwrap()
             .keys
             .insert("key-1".into(), DecodingKey::from_jwk(&jwk).unwrap());
         let now = SystemTime::now()
@@ -1493,14 +1811,14 @@ mod tests {
             .as_secs()
     }
 
-    /// Provider con `jwk` ya en caché, sin red.
+    /// Provider with `jwk` already cached, without network.
     async fn provider_with_key(config: JwtConfig, jwk: serde_json::Value) -> JwtProvider {
         let algorithm = config.algorithm;
         let provider = test_provider_with_config(config);
         let jwk: Jwk = serde_json::from_value(jwk).unwrap();
         let key = validated_decoding_key(&jwk, algorithm).unwrap();
         let kid = jwk.common.key_id.clone().unwrap();
-        provider.cache.lock().await.keys.insert(kid, key);
+        provider.keys.cache.write().unwrap().keys.insert(kid, key);
         provider
     }
 
@@ -1524,7 +1842,7 @@ mod tests {
                 .unwrap();
             assert_eq!(identity.subject, "account", "{algorithm:?}");
 
-            // Otro algoritmo con el mismo `kid`, aunque la firma sea válida para su clave.
+            // Another algorithm with the same `kid`, even if the signature is valid for its key.
             for other in [
                 JwtAlgorithm::EdDsa,
                 JwtAlgorithm::Rs256,
@@ -1552,7 +1870,7 @@ mod tests {
         assert!(accepted(rsa_jwk("r"), JwtAlgorithm::Rs256).unwrap().is_ok());
         assert!(accepted(ec_jwk("e"), JwtAlgorithm::Es256).unwrap().is_ok());
 
-        // RSA de 1024 bits: aplicable pero débil.
+        // 1024-bit RSA: applicable but weak.
         let mut weak = rsa_jwk("r");
         weak["n"] = serde_json::json!(URL_SAFE_NO_PAD.encode([0xC5_u8; 128]));
         assert!(accepted(weak, JwtAlgorithm::Rs256).unwrap().is_err());
@@ -1572,7 +1890,7 @@ mod tests {
         short["y"] = serde_json::json!("AQ");
         assert!(accepted(short, JwtAlgorithm::Es256).unwrap().is_err());
 
-        // Otros fines u otros algoritmos del mismo tipo de clave: se ignoran.
+        // Other purposes or other algorithms with the same key type: ignored.
         for (field, value) in [
             ("alg", serde_json::json!("RS512")),
             ("alg", serde_json::json!("RSA-OAEP")),
@@ -1600,9 +1918,10 @@ mod tests {
         cfg.algorithm = JwtAlgorithm::Rs256;
         let provider = JwtProvider::new(cfg).await.unwrap();
         let keys = provider
+            .keys
             .cache
-            .lock()
-            .await
+            .write()
+            .unwrap()
             .keys
             .keys()
             .cloned()
@@ -1692,7 +2011,7 @@ mod tests {
             );
             assert_eq!(
                 identity.profile, None,
-                "los access tokens no traen perfil por defecto"
+                "access tokens carry no profile by default"
             );
 
             let mut with_profile = access_claims();
@@ -1747,7 +2066,7 @@ mod tests {
                 .unwrap();
             assert_eq!(identity.profile.unwrap().email, "ana@example.com");
 
-            // Un access token no sirve donde se esperan ID tokens, ni al revés.
+            // An access token is not valid where ID tokens are expected, nor vice versa.
             assert!(matches!(
                 verify(
                     &provider,
@@ -1808,8 +2127,8 @@ mod tests {
         assert_eq!(profile.name, "Ana");
     }
 
-    /// Access tokens OAuth del recurso MCP (RFC 9068): los mismos emisor y claves que la
-    /// API, pero otra audiencia y otro tipo de token.
+    /// OAuth access tokens for the MCP resource (RFC 9068): the same issuer and keys as the
+    /// API, but a different audience and token type.
     #[cfg(feature = "mcp")]
     mod resource_tokens {
         use super::*;
@@ -1830,7 +2149,13 @@ mod tests {
             let provider = test_provider();
             let jwk: Jwk = serde_json::from_value(ed_jwk("key-1")).unwrap();
             let key = DecodingKey::from_jwk(&jwk).unwrap();
-            provider.cache.lock().await.keys.insert("key-1".into(), key);
+            provider
+                .keys
+                .cache
+                .write()
+                .unwrap()
+                .keys
+                .insert("key-1".into(), key);
             provider
         }
 
@@ -1860,7 +2185,7 @@ mod tests {
                 assert_eq!(verified.identity.subject, "user-1");
                 assert_eq!(verified.scopes, ["openid", "mcp:read"]);
             }
-            // `aud` como lista (Better Auth añade userinfo con el scope openid).
+            // `aud` as a list (Better Auth adds userinfo with the openid scope).
             let listed =
                 access(serde_json::json!({"aud": [RESOURCE, "https://auth.example/userinfo"]}));
             assert!(
@@ -1883,7 +2208,7 @@ mod tests {
         async fn rejects_tokens_for_other_audiences_types_or_without_a_user() {
             let verifier = provider().await.resource_verifier(RESOURCE);
             let rejected = [
-                // JWT de sesión de la API: otra audiencia y sin `typ` de access token.
+                // API session JWT: another audience and no access token `typ`.
                 (None, access(serde_json::json!({"aud": "api"}))),
                 (Some("at+jwt"), access(serde_json::json!({"aud": "api"}))),
                 (
@@ -1894,10 +2219,10 @@ mod tests {
                     Some("at+jwt"),
                     access(serde_json::json!({"aud": "https://other.example/mcp"})),
                 ),
-                // Un ID token o un JWT genérico con la audiencia correcta.
+                // An ID token or a generic JWT with the correct audience.
                 (None, access(serde_json::json!({}))),
                 (Some("JWT"), access(serde_json::json!({}))),
-                // `client_credentials`: el cliente es el `sub`.
+                // `client_credentials`: the client is the `sub`.
                 (
                     Some("at+jwt"),
                     access(serde_json::json!({"client_id": "user-1"})),

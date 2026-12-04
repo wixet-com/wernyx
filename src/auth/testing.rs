@@ -1,8 +1,9 @@
-//! Servicios de autenticación para pruebas de routers (feature `test-util`, solo en
+//! Authentication services for router tests (feature `test-util`, only in
 //! `[dev-dependencies]`).
 //!
-//! Sustituyen al provider real sin tocar los extractores: [`CurrentUser`](super::CurrentUser)
-//! y [`OptionalUser`](super::OptionalUser) se comportan igual que en producción.
+//! They replace the real provider without touching the extractors:
+//! [`CurrentUser`](super::CurrentUser) and [`OptionalUser`](super::OptionalUser) behave the same
+//! as in production.
 //!
 //! ```
 //! # #[derive(Clone)] struct User;
@@ -21,17 +22,17 @@ use axum::http::request::Parts;
 use super::{AuthIdentity, AuthService, AuthenticatedUser, AuthenticationProvider, UserResolver};
 use crate::http::ApiError;
 
-/// Ninguna petición trae identidad.
+/// No request carries an identity.
 pub fn anonymous<U: AuthenticatedUser>() -> AuthService<U> {
     AuthService::new(Fixed(None), Linked::<U>(None))
 }
 
-/// Todas las peticiones están autenticadas y vinculadas a `user`.
+/// All requests are authenticated and linked to `user`.
 pub fn authenticated<U: AuthenticatedUser>(user: U) -> AuthService<U> {
     AuthService::new(Fixed(Some(identity())), Linked(Some(user)))
 }
 
-/// Todas las peticiones traen una identidad válida sin usuario local (`403` en
+/// All requests carry a valid identity without a local user (`403` in
 /// [`CurrentUser`](super::CurrentUser)).
 pub fn unlinked<U: AuthenticatedUser>() -> AuthService<U> {
     AuthService::new(Fixed(Some(identity())), Linked::<U>(None))

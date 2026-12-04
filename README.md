@@ -1,54 +1,58 @@
 # wx-api — Wixet API
 
-Biblioteca interna reutilizable para backends Axum. El nombre del paquete Cargo es `wx-api`; en Rust se importa como `wx_api`. No depende de los módulos de una aplicación ni de sus consultas generadas por Cornucopia.
+Internal reusable library for Axum backends. The Cargo package name is `wx-api`; in Rust it is imported as `wx_api`. It does not depend on an application's modules or on its Cornucopia-generated queries.
 
-## Responsabilidades
+## Responsibilities
 
-- Configuración común y ejecución HTTP o Lambda mediante `run(components, build_app)`.
-- Componentes opcionales declarados en el `main` (pool PostgreSQL, firmante de cursores, autenticación), comprobados en compilación y configurables por entorno o desde código.
-- Logs estructurados con capas de `tracing` adicionales de la aplicación (`Components::tracing_layer`).
-- Contratos de identidad, providers y extractores de usuario hidratado.
-- Validación y errores HTTP (`503` si PostgreSQL no está disponible, logs sin datos de filas, backtrace opcional), normalizadores de entrada y OpenAPI.
-- Paginación keyset y cursores HMAC.
+- Common configuration and HTTP or Lambda execution through `run(components, build_app)`.
+- Optional components declared in `main` (PostgreSQL pool, cursor signer, authentication), checked at compile time and configurable from the environment or from code.
+- Structured logs with additional `tracing` layers from the application (`Components::tracing_layer`).
+- OpenTelemetry metrics and traces (`otel` feature): OTLP/HTTP or CloudWatch EMF export, W3C `traceparent` propagation and per-invocation export in Lambda.
+- Identity contracts, providers and hydrated-user extractors.
+- Validation and HTTP errors (`503` if PostgreSQL is unavailable, logs without row data, optional backtrace), input normalizers and OpenAPI.
+- Keyset pagination and HMAC cursors.
 
-Cada aplicación aporta modelos, casos de uso, repositorios concretos, consultas, esquema de base de datos, autorización y resolver de usuarios locales. El `main` declara los componentes que usa:
+Each application provides models, use cases, concrete repositories, queries, database schema, authorization and the local user resolver. `main` declares the components it uses:
 
 ```rust,ignore
 wx_api::run(Components::new().database().cursors().auth(), bootstrap::build_app).await
 ```
 
-`run` devuelve [`wx_api::Error`](docs/errors.md), que el `main` puede devolver tal cual (`async fn main() -> Result<(), wx_api::Error>`). Su `build_app` recibe `Resources<Database, Cursors, Auth>` y devuelve `anyhow::Result<Application>`; si pide un componente no declarado, no compila. `resources.auth_service(resolver).await?` construye el servicio de autenticación configurado con el resolver propio, que se guarda en el estado de los routers protegidos. `Application::new(router, openapi)` recibe la composición; `into_router()` permite probarla sin abrir un listener.
+`run` returns [`wx_api::Error`](docs/errors.md), which `main` can return as is (`async fn main() -> Result<(), wx_api::Error>`). Its `build_app` receives `Resources<Database, Cursors, Auth>` and returns `anyhow::Result<Application>`; if it asks for a component that was not declared, it does not compile. `resources.auth_service(resolver).await?` builds the configured authentication service with the application's own resolver, and it is stored in the state of the protected routers. `Application::new(router, openapi)` receives the composition; `into_router()` lets you test it without opening a listener.
 
-Los crates cuyos tipos aparecen en la API pública se reexportan: `wx_api::axum`, `utoipa`, `validator`, `uuid`, `deadpool_postgres`, `tokio_postgres`, `opentelemetry`, `tracing_subscriber` y `anyhow`, y `schemars` con la feature `mcp`. Axum se importa desde `wx_api::axum`. utoipa, validator y schemars se declaran además como dependencias directas porque sus derives las necesitan, siempre con la misma versión que `wx-api`. Subir la versión mayor de un crate reexportado es un cambio incompatible de `wx-api`. Ver [Estructura y composición](docs/application-structure.md), «Dependencias de la API pública».
+Crates whose types appear in the public API are re-exported: `wx_api::axum`, `utoipa`, `validator`, `uuid`, `deadpool_postgres`, `tokio_postgres`, `opentelemetry`, `tracing_subscriber` and `anyhow`, `schemars` with the `mcp` feature and `tracing_opentelemetry` with `otel`. Axum is imported from `wx_api::axum`. utoipa, validator and schemars are also declared as direct dependencies because their derives need them, always with the same version as `wx-api`. Bumping the major version of a re-exported crate is a breaking change in `wx-api`. See [Structure and composition](docs/application-structure.md), "Public API dependencies".
 
 ## Features
 
-Las features predeterminadas están vacías. Un servicio que declara `.auth()` exige seleccionar un provider compilado y configurar `AUTH_PROVIDER`; no hay fallback anónimo.
+The default features are empty. A service that declares `.auth()` must select a compiled provider and configure `AUTH_PROVIDER`; there is no anonymous fallback.
 
-| Feature | Función |
+| Feature | Purpose |
 |---|---|
-| `auth-jwt` | Verificador JWT/JWKS genérico: EdDSA, RS256 o ES256, uno fijado por configuración |
-| `auth-better-auth-jwt` | Preset de Better Auth (EdDSA/Ed25519); incluye `auth-jwt` |
-| `auth-cognito` | Preset de Amazon Cognito (RS256, access o ID tokens); incluye `auth-jwt` |
-| `runtime-lambda` | Añadir el runtime de Lambda; el servidor HTTP sigue disponible y el runtime se elige al arrancar |
-| `mcp` | Servidor MCP en `/mcp` con autorización OAuth y tools de solo lectura; requiere un verificador JWT compilado |
+| `auth-jwt` | Generic JWT/JWKS verifier: EdDSA, RS256 or ES256, one fixed by configuration |
+| `auth-better-auth-jwt` | Better Auth preset (EdDSA/Ed25519); includes `auth-jwt` |
+| `auth-cognito` | Amazon Cognito preset (RS256, access or ID tokens); includes `auth-jwt` |
+| `runtime-lambda` | Adds the Lambda runtime; the HTTP server is still available and the runtime is chosen at startup |
+| `otel` | OpenTelemetry SDK: metrics (OTLP or CloudWatch EMF) and, with `OTEL_TRACES_EXPORTER=otlp`, OTLP traces |
+| `mcp` | MCP server at `/mcp` with OAuth authorization and read-only tools; requires a compiled JWT verifier |
 
-Las features solo añaden capacidades. `run` usa Lambda cuando existe `AWS_LAMBDA_RUNTIME_API` (o `WX_RUNTIME=lambda`) y servidor HTTP en otro caso (o con `WX_RUNTIME=http`). La aplicación de referencia (`wx-api-example`) conserva esas features y las reenvía a la biblioteca. Para verificar un JWT directamente dentro de Lambda se combina `runtime-lambda` con la feature del verificador. Un provider propio implementa `AuthenticationProvider` y se construye en `build_app`; ver la guía de autenticación.
+Features only add capabilities. `run` uses Lambda when `AWS_LAMBDA_RUNTIME_API` exists (or `WX_RUNTIME=lambda`) and the HTTP server otherwise (or with `WX_RUNTIME=http`). The reference application (`wx-api-example`) keeps those features and forwards them to the library. To verify a JWT directly inside Lambda, combine `runtime-lambda` with the verifier feature. A custom provider implements `AuthenticationProvider` and is built in `build_app`; see the authentication guide.
 
-## Configuración y validación
+## Configuration and validation
 
-La documentación canónica de la biblioteca está dentro del paquete:
+The library's canonical documentation is inside the package:
 
-- [Componentes: declarar en `main`, usar en `build_app`](docs/components.md).
-- [Configuración, features, TLS y arranque](docs/configuration.md).
-- [Autenticación e identidad](docs/authentication.md).
-- [Paginación y cursores HMAC](docs/pagination.md).
-- [Estructura y composición de aplicaciones](docs/application-structure.md).
-- [Servidor MCP con OAuth](docs/mcp.md).
-- [Ejemplo mínimo compilable](examples/minimal.rs).
-- Ejemplos ejecutables con [Better Auth](examples/better_auth.rs) y [Amazon Cognito](examples/cognito.rs): configuración del emisor, variables, obtención del token y petición.
+- [Components: declare in `main`, use in `build_app`](docs/components.md).
+- [Configuration, features, TLS and startup](docs/configuration.md).
+- [Authentication and identity](docs/authentication.md).
+- [Pagination and HMAC cursors](docs/pagination.md).
+- [Application structure and composition](docs/application-structure.md).
+- [MCP server with OAuth](docs/mcp.md).
+- [OpenTelemetry metrics](docs/metrics.md), [their export](docs/metrics-export.md) and [OpenTelemetry traces](docs/traces.md).
+- [Decision log](docs/decisions/README.md): the reasons behind design decisions and the rejected alternatives.
+- [Minimal compilable example](examples/minimal.rs).
+- Runnable examples with [Better Auth](examples/better_auth.rs) and [Amazon Cognito](examples/cognito.rs): issuer configuration, variables, obtaining the token and the request.
 
-Las mismas guías aparecen en rustdoc, bajo `wx_api::guides`, junto a los tipos y funciones públicos. `.env` no se carga automáticamente. TLS PostgreSQL solo se activa con `sslmode=require`; sin ese parámetro o con `disable`, no hay TLS.
+The same guides appear in rustdoc, under `wx_api::guides`, next to the public types and functions. `.env` is not loaded automatically. PostgreSQL TLS is only enabled with `sslmode=require`; without that parameter or with `disable`, there is no TLS.
 
 ```sh
 cargo check -p wx-api --no-default-features
@@ -58,50 +62,64 @@ cargo doc -p wx-api --all-features --no-deps --open
 cargo check -p wx-api --example minimal --features auth-better-auth-jwt
 ```
 
-El ejemplo permite ver la composición sin copiar entidades de otra aplicación. Su resolver devuelve `None` deliberadamente; con identidad válida, `/me` devuelve `403` hasta aportar una resolución local real. OpenAPI declara `/me` y su seguridad; `/health` y `/health/ready` los aporta el core. No incluye almacenamiento ni aprovisionamiento de cuentas de producción.
+The example shows the composition without copying entities from another application. Its resolver deliberately returns `None`; with a valid identity, `/me` returns `403` until a real local resolution is provided. OpenAPI declares `/me` and its security; `/health` and `/health/ready` are provided by the core. It does not include storage or provisioning of production accounts.
 
-## Versionado
+## Versioning
 
-`wx-api` sigue versionado semántico con la regla de Cargo para `0.x`: un cambio incompatible sube la versión menor (0.1 → 0.2) y uno compatible, la de parche (0.2.0 → 0.2.1). Los cambios de cada versión, con cómo migrar, están en [CHANGELOG.md](CHANGELOG.md). La MSRV es la de `rust-version` en `Cargo.toml` (Rust 1.89).
+`wx-api` follows semantic versioning with Cargo's rule for `0.x`: a breaking change bumps the minor version (0.1 → 0.2) and a compatible one, the patch version (0.2.0 → 0.2.1). The changes in each version, with how to migrate, are in [CHANGELOG.md](CHANGELOG.md). The MSRV is the `rust-version` in `Cargo.toml` (Rust 1.89).
 
-El contrato no es solo la API de Rust. Es incompatible:
+The contract is not only the Rust API. These are breaking:
 
-| Contrato | Ejemplo |
+| Contract | Example |
 |---|---|
-| API Rust | Quitar o renombrar un elemento público, añadir un parámetro, añadir una variante a un enum sin `#[non_exhaustive]` |
-| Features | Quitar una feature o cambiar lo que activa |
-| Variables de entorno | Renombrar una variable, volverla obligatoria o cambiar su valor por defecto |
-| HTTP | Cambiar el JSON de error, un `code` o un código de estado |
-| Métricas | Renombrar una métrica o un atributo (rompe dashboards y alarmas) |
-| Crates reexportados | Subir la versión mayor (o la menor en `0.x`) de `axum`, `utoipa`, `validator`, `uuid`, `deadpool_postgres`, `tokio_postgres`, `opentelemetry`, `tracing_subscriber`, `anyhow` o `schemars` (con `mcp`) |
-| MSRV | Subir `rust-version` |
+| Rust API | Removing or renaming a public item, adding a parameter, adding a variant to an enum without `#[non_exhaustive]` |
+| Features | Removing a feature or changing what it enables |
+| Environment variables | Renaming a variable, making it required or changing its default value |
+| HTTP | Changing the error JSON, a `code` or a status code |
+| Metrics | Renaming a metric or an attribute (breaks dashboards and alarms) |
+| Re-exported crates | Bumping the major version (or the minor in `0.x`) of `axum`, `utoipa`, `validator`, `uuid`, `deadpool_postgres`, `tokio_postgres`, `opentelemetry`, `tracing_subscriber`, `anyhow`, `schemars` (with `mcp`) or `tracing_opentelemetry` (with `otel`) |
+| MSRV | Bumping `rust-version` |
 
-Los enums y structs que pueden crecer (errores, DTO de salida, configuraciones) son `#[non_exhaustive]`: añadirles variantes o campos no rompe. Los conjuntos cerrados (`SortDirection`, `Isolation`, `CognitoTokenUse`) y los extractores que se desestructuran (`CurrentUser(user)`, `ValidatedJson(input)`) no lo son.
+Enums and structs that may grow (errors, output DTOs, configurations) are `#[non_exhaustive]`: adding variants or fields to them is not breaking. Closed sets (`SortDirection`, `Isolation`, `CognitoTokenUse`) and extractors that are destructured (`CurrentUser(user)`, `ValidatedJson(input)`) are not.
 
-### Comprobaciones antes de una versión
+### Checks before a release
 
-El `justfile` de la raíz las agrupa; `just release-check` las ejecuta todas:
+The root `justfile` groups them; `just release-check` runs them all:
 
-| Receta | Qué comprueba |
+| Recipe | What it checks |
 |---|---|
-| `just check` | Formato, clippy con y sin features, pruebas |
-| `just features` | Clippy en cada combinación de features de `wx-api` ([cargo-hack](https://github.com/taiki-e/cargo-hack) `--feature-powerset`): las features deben ser aditivas |
-| `just msrv` | Pruebas con el toolchain de `rust-version` |
-| `just docs` | Rustdoc sin avisos y empaquetado |
-| `just semver` | API pública frente a la última etiqueta `wx-api-v*` ([cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks)): falla si la versión no sube lo suficiente |
-| `just test-postgres` | Pruebas ignoradas contra un PostgreSQL 18 desechable en Docker |
-| `just changelog` | El CHANGELOG tiene la sección fechada de la versión de `Cargo.toml` |
+| `just check` | Formatting, clippy with and without features, tests |
+| `just features` | Clippy on every feature combination of `wx-api` ([cargo-hack](https://github.com/taiki-e/cargo-hack) `--feature-powerset`): features must be additive |
+| `just msrv` | Tests with the `rust-version` toolchain |
+| `just docs` | Rustdoc without warnings and packaging |
+| `just semver` | Public API against the latest `wx-api-v*` tag ([cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks)): fails if the version is not bumped enough |
+| `just test-postgres` | Ignored tests against a disposable PostgreSQL 18 in Docker |
+| `just deny` | Dependency advisories (RustSec) and licenses against the allow list in `deny.toml` ([cargo-deny](https://github.com/EmbarkStudios/cargo-deny)) |
+| `just changelog` | The CHANGELOG has the dated section for the version in `Cargo.toml` |
 
-cargo-semver-checks solo ve la forma de la API de Rust. Los cambios de comportamiento, variables de entorno, HTTP o métricas se revisan a mano contra la tabla anterior. Para publicar:
+Continuous integration (`.github/workflows/ci.yml`) runs on every push and pull request `check`, `features`, `msrv`, `docs`, `test-postgres` (with a PostgreSQL 18 service instead of Docker), `authorship` and `deny` (advisories and licenses). `semver` and `changelog` run with `just release-check` before tagging.
 
-1. Renombrar «Sin publicar» en el CHANGELOG a `[x.y.z] - AAAA-MM-DD` y comprobar que `version` en `Cargo.toml` coincide.
-2. Ejecutar `just release-check`.
-3. Hacer commit y etiquetar con `git tag wx-api-vx.y.z`.
+cargo-semver-checks only sees the shape of the Rust API. Changes in behaviour, environment variables, HTTP or metrics are reviewed by hand against the table above. To release:
 
-Cada aplicación fija la versión con la etiqueta (`wx-api = { git = "…", tag = "wx-api-v0.2.0" }`) y la actualiza cuando quiere, leyendo el CHANGELOG.
+1. Rename "Unreleased" in the CHANGELOG to `[x.y.z] - YYYY-MM-DD` and check that `version` in `Cargo.toml` matches.
+2. Run `just release-check`.
+3. Commit and tag with `git tag wx-api-vx.y.z`.
 
-## Distribución de la documentación
+Each application pins the version with the tag (`wx-api = { git = "…", tag = "wx-api-v0.2.0" }`) and updates it when it wants to, reading the CHANGELOG.
 
-`docs/`, `README.md`, `CHANGELOG.md` y `examples/` se incluyen en el paquete Cargo. Rustdoc incorpora las guías mediante `include_str!`; no necesita los archivos del repositorio de una aplicación. La metadata de docs.rs habilita todas las features para documentar las interfaces disponibles.
+## Documentation distribution
 
-Por ahora se utiliza mediante dependencia local: la aplicación de referencia, `wx-api-example`, es un repositorio aparte que se clona junto a este y declara `wx-api = { path = "../wx-api" }`. No se ha publicado en crates.io ni desplegado documentación en docs.rs. La documentación específica de cada aplicación debe enlazar estas guías sin mantener copias. No registrar credenciales, tokens, claves HMAC ni URLs de conexión completas.
+`docs/`, `README.md`, `CHANGELOG.md`, `examples/` and the license files are included in the Cargo package. Rustdoc embeds the guides with `include_str!`; it does not need files from an application's repository. The docs.rs metadata enables all features to document the available interfaces.
+
+For now it is used as a local dependency: the reference application, `wx-api-example`, is a separate repository cloned next to this one that declares `wx-api = { path = "../wx-api" }`. It has not been published on crates.io nor has documentation been deployed to docs.rs. Each application's specific documentation must link to these guides without keeping copies. Do not log credentials, tokens, HMAC keys or full connection URLs.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

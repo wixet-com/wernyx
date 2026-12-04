@@ -1,21 +1,21 @@
-//! Errores de los casos de uso, independientes del transporte.
+//! Use case errors, independent of the transport.
 //!
-//! Elegir la variante con la tabla de [`crate::guides::errors`].
+//! Pick the variant with the table in [`crate::guides::errors`].
 
 use std::fmt;
 
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ApplicationError {
-    /// El recurso no existe o no debe revelarse a esta identidad (p. ej. es de otro
-    /// propietario). HTTP: `404 not_found`.
+    /// The resource does not exist or must not be revealed to this identity (e.g. it belongs
+    /// to another owner). HTTP: `404 not_found`.
     NotFound,
-    /// La identidad puede saber que el recurso existe, pero no realizar la operación.
+    /// The identity may know the resource exists, but cannot perform the operation.
     /// HTTP: `403 forbidden`.
     Forbidden,
-    /// La operación choca con el estado guardado: duplicado, dependientes, estado que ya
-    /// no lo permite. `code` es estable y en `snake_case`; `message`, un texto fijo para
-    /// el cliente. Ambos son estáticos para no filtrar datos. HTTP: `409` con ese `code`.
+    /// The operation conflicts with the stored state: duplicate, dependents, a state that no
+    /// longer allows it. `code` is stable and in `snake_case`; `message` is a fixed text for
+    /// the client. Both are static so as not to leak data. HTTP: `409` with that `code`.
     Conflict {
         code: &'static str,
         message: &'static str,

@@ -1,8 +1,8 @@
-//! Autorización de cada petición a `/mcp` y metadatos del recurso protegido (RFC 9728).
+//! Authorization of every request to `/mcp` and protected resource metadata (RFC 9728).
 //!
-//! Orden fijo: `Host` y `Origin`, token (firma, emisor, audiencia, tipo y usuario), scope y
-//! usuario local. Solo una petición que lo supera todo llega a rmcp, con el usuario
-//! hidratado en sus extensiones.
+//! Fixed order: `Host` and `Origin`, token (signature, issuer, audience, type and user), scope
+//! and local user. Only a request that passes everything reaches rmcp, with the user hydrated in
+//! its extensions.
 
 use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -25,18 +25,18 @@ use crate::{
     http::{ApiError, ApiErrorResponse},
 };
 
-/// Access token verificado para el recurso MCP.
+/// Verified access token for the MCP resource.
 pub(crate) struct VerifiedToken {
     pub identity: AuthIdentity,
-    /// Valores del claim `scope`.
+    /// Values of the `scope` claim.
     pub scopes: Vec<String>,
 }
 
 pub(crate) type VerifyFuture<'a> =
     Pin<Box<dyn Future<Output = Result<VerifiedToken, ApiError>> + Send + 'a>>;
 
-/// Verificación del token del recurso: `Unauthorized` si no es válido,
-/// `AuthenticationUnavailable` si no se pudo comprobar.
+/// Verification of the resource token: `Unauthorized` if invalid,
+/// `AuthenticationUnavailable` if it could not be checked.
 pub(crate) trait TokenVerifier: Send + Sync {
     fn verify<'a>(&'a self, token: &'a str) -> VerifyFuture<'a>;
 }
@@ -50,7 +50,7 @@ impl TokenVerifier for crate::auth::providers::jwt::ResourceVerifier {
     }
 }
 
-/// Usuario local de la petición, que lee el despacho de tools.
+/// Local user of the request, read by the tool dispatch.
 pub(crate) struct McpUser<U>(pub Arc<U>);
 
 impl<U> Clone for McpUser<U> {
@@ -84,20 +84,14 @@ pub(crate) async fn authorize<U: AuthenticatedUser>(
 ) -> Response {
     let (mut parts, body) = request.into_parts();
     if !authorization.config.host_matches(&parts) {
-        return rejected(
-            "host_not_allowed",
-            "El host de la petición no está permitido",
-        );
+        return rejected("host_not_allowed", "Request host not allowed");
     }
-    // Los clientes nativos no envían `Origin`; un navegador sí, y solo se admiten los
-    // orígenes de `CORS_ALLOWED_ORIGINS` (MCP exige validarlo).
+    // Native clients do not send `Origin`; a browser does, and only the origins in
+    // `CORS_ALLOWED_ORIGINS` are accepted (MCP requires validating it).
     if let Some(origin) = parts.headers.get(header::ORIGIN)
         && !authorization.allowed_origins.contains(origin)
     {
-        return rejected(
-            "origin_not_allowed",
-            "El origen de la petición no está permitido",
-        );
+        return rejected("origin_not_allowed", "Request origin not allowed");
     }
     let config = &authorization.config;
     let token = match bearer_token(&parts) {
@@ -117,7 +111,7 @@ pub(crate) async fn authorize<U: AuthenticatedUser>(
     }
     let user = match authorization.resolver.resolve(&verified.identity).await {
         Ok(Some(user)) => user,
-        // Identidad válida sin cuenta local (p. ej., sin email y nombre para el alta).
+        // Valid identity without a local account (e.g., without email and name for sign-up).
         Ok(None) => return ApiError::Forbidden.into_response(),
         Err(error) => return ApiError::Internal(error).into_response(),
     };
@@ -126,7 +120,7 @@ pub(crate) async fn authorize<U: AuthenticatedUser>(
     next.run(Request::from_parts(parts, body)).await
 }
 
-/// `401` que inicia el flujo OAuth del cliente: dónde están los metadatos y qué scope pedir.
+/// `401` that starts the client's OAuth flow: where the metadata is and which scope to request.
 fn challenge(config: &McpConfig, error: Option<&str>) -> Response {
     let mut response = ApiError::Unauthorized.into_response();
     let error = error
@@ -142,13 +136,13 @@ fn challenge(config: &McpConfig, error: Option<&str>) -> Response {
     response
 }
 
-/// `403` para un token válido sin el scope: el cliente puede pedir otro con más permisos.
+/// `403` for a valid token without the scope: the client may request another with more permissions.
 fn insufficient_scope(config: &McpConfig) -> Response {
     let mut response = (
         StatusCode::FORBIDDEN,
         Json(error_body(
             "insufficient_scope",
-            "El token no incluye el permiso necesario",
+            "The token does not include the required permission",
         )),
     )
         .into_response();
@@ -163,7 +157,7 @@ fn insufficient_scope(config: &McpConfig) -> Response {
 }
 
 fn set_challenge(response: &mut Response, value: String) {
-    // La URL de metadatos y el scope son valores de configuración ya validados.
+    // The metadata URL and the scope are already validated configuration values.
     if let Ok(value) = HeaderValue::from_str(&value) {
         response
             .headers_mut()
@@ -183,7 +177,7 @@ fn error_body(code: &str, message: &str) -> ApiErrorResponse {
     }
 }
 
-/// Rutas públicas de metadatos: el cliente las consulta antes de tener token.
+/// Public metadata routes: the client queries them before having a token.
 pub(crate) fn metadata_router(config: &McpConfig, authorization_server: &str) -> Router {
     let document = Arc::new(json!({
         "resource": config.resource,

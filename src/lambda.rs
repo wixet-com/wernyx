@@ -1,9 +1,9 @@
-//! Ejecución en AWS Lambda (feature `runtime-lambda`).
+//! Running on AWS Lambda (`runtime-lambda` feature).
 //!
-//! Entre invocaciones Lambda congela el proceso, y puede destruir el entorno sin avisar: un
-//! exportador periódico perdería o retrasaría lo acumulado. Con `otel`, el runtime exporta las
-//! métricas al terminar **cada** invocación, después de entregar la respuesta a Lambda: el
-//! cliente no espera, aunque el tiempo del envío sí cuenta en la duración facturada.
+//! Between invocations Lambda freezes the process, and it may destroy the environment without
+//! notice: a periodic exporter would lose or delay what has accumulated. With `otel`, the runtime
+//! exports metrics at the end of **each** invocation, after handing the response to Lambda: the
+//! client does not wait, although the export time does count toward the billed duration.
 
 use std::{
     future::Future,
@@ -19,14 +19,14 @@ use lambda_http::lambda_runtime::{
     tower::{Layer, Service},
 };
 
-/// Tarea que se ejecuta al terminar cada invocación.
+/// Task run at the end of each invocation.
 pub(crate) type Flush = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
-/// Atiende invocaciones de API Gateway HTTP API v2 de forma secuencial, como `lambda_http::run`.
+/// Handles API Gateway HTTP API v2 invocations sequentially, like `lambda_http::run`.
 pub(crate) async fn run(router: Router, flush: Option<Flush>) -> anyhow::Result<()> {
     let runtime = Runtime::new(lambda_http::Adapter::from(router));
-    // La capa añadida en último lugar es la exterior: el envío queda dentro de la traza de la
-    // invocación.
+    // The last layer added is the outermost: the export stays inside the invocation's
+    // trace.
     let result = match flush {
         Some(flush) => {
             runtime
@@ -40,10 +40,10 @@ pub(crate) async fn run(router: Router, flush: Option<Flush>) -> anyhow::Result<
     result.map_err(anyhow::Error::from_boxed)
 }
 
-/// Ejecuta `hook` cuando termina la invocación, también si ha fallado.
+/// Runs `hook` when the invocation ends, even if it failed.
 ///
-/// El servicio interno del runtime envía la respuesta (o el error) a la Runtime API antes de
-/// completarse, así que el gancho corre con la respuesta ya entregada.
+/// The runtime's inner service sends the response (or the error) to the Runtime API before
+/// completing, so the hook runs with the response already delivered.
 #[derive(Clone)]
 struct AfterInvocation {
     hook: Flush,
@@ -123,14 +123,14 @@ mod tests {
             service_fn(move |invocation: LambdaInvocation| {
                 let events = events.clone();
                 async move {
-                    // Simula el envío de la respuesta a la Runtime API.
+                    // Simulates sending the response to the Runtime API.
                     tokio::task::yield_now().await;
                     events
                         .lock()
                         .unwrap()
-                        .push(format!("respuesta {}", invocation.context.request_id));
-                    if invocation.context.request_id == "fallo" {
-                        Err::<(), Error>("error del handler".into())
+                        .push(format!("response {}", invocation.context.request_id));
+                    if invocation.context.request_id == "failure" {
+                        Err::<(), Error>("handler error".into())
                     } else {
                         Ok(())
                     }
@@ -141,12 +141,12 @@ mod tests {
             let events = events.clone();
             Arc::new(move || {
                 let events = events.clone();
-                Box::pin(async move { events.lock().unwrap().push("envío".to_owned()) })
+                Box::pin(async move { events.lock().unwrap().push("flush".to_owned()) })
             })
         };
         let mut service = AfterInvocation { hook }.layer(inner);
 
-        for request_id in ["ok", "fallo"] {
+        for request_id in ["ok", "failure"] {
             let _ = service
                 .ready()
                 .await
@@ -157,7 +157,7 @@ mod tests {
 
         assert_eq!(
             *events.lock().unwrap(),
-            ["respuesta ok", "envío", "respuesta fallo", "envío"]
+            ["response ok", "flush", "response failure", "flush"]
         );
     }
 }

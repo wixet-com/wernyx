@@ -32,9 +32,14 @@ pub mod metrics {}
 #[doc = include_str!("../docs/metrics-export.md")]
 pub mod metrics_export {}
 
+/// OpenTelemetry traces: enabling them, what the core exports, context propagation and
+/// application spans.
+#[doc = include_str!("../docs/traces.md")]
+pub mod traces {}
+
 /// Recommended application structure and composition.
 #[doc = include_str!("../docs/application-structure.md")]
-#[doc = "\n## Ejemplo completo\n\n```rust,no_run"]
+#[doc = "\n## Complete example\n\n```rust,no_run"]
 #[doc = include_str!("../examples/minimal.rs")]
 #[doc = "```"]
 pub mod application_structure {}

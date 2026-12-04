@@ -1,4 +1,4 @@
-//! Convenciones HTTP comunes, sin lógica de negocio.
+//! Common HTTP conventions, with no business logic.
 
 use std::collections::BTreeMap;
 
@@ -16,7 +16,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use utoipa::ToSchema;
 use validator::{Validate, ValidationErrors, ValidationErrorsKind};
 
-/// Esquema de seguridad compartido para los documentos OpenAPI de cada módulo.
+/// Shared security scheme for each module's OpenAPI documents.
 pub struct BearerAuth;
 
 impl utoipa::Modify for BearerAuth {
@@ -60,7 +60,7 @@ pub enum ApiError {
     Unauthorized,
     Forbidden,
     AuthenticationUnavailable,
-    /// La petición superó `REQUEST_TIMEOUT_SECONDS`; la emite la capa común, no los handlers.
+    /// The request exceeded `REQUEST_TIMEOUT_SECONDS`; emitted by the common layer, not handlers.
     RequestTimeout,
     Internal(anyhow::Error),
     Validation(ValidationErrors),
@@ -69,7 +69,7 @@ pub enum ApiError {
         code: &'static str,
         message: &'static str,
     },
-    /// `409` con un `code` estable por caso; ver [`crate::application::ApplicationError::Conflict`].
+    /// `409` with a stable `code` per case; see [`crate::application::ApplicationError::Conflict`].
     Conflict {
         code: &'static str,
         message: &'static str,
@@ -93,7 +93,7 @@ impl From<crate::application::ApplicationError> for ApiError {
             }
             crate::application::ApplicationError::InvalidCursor => Self::BadRequest {
                 code: "invalid_cursor",
-                message: "El cursor no es válido",
+                message: "Invalid cursor",
             },
             crate::application::ApplicationError::Internal(error) => Self::Internal(error),
         }
@@ -101,51 +101,51 @@ impl From<crate::application::ApplicationError> for ApiError {
 }
 
 impl ApiError {
-    /// Estado y cuerpo públicos. Registra aquí los errores internos, sin exponer su detalle:
-    /// lo comparten las respuestas HTTP y los errores de las tools MCP.
+    /// Public status and body. Log internal errors here, without exposing their detail:
+    /// HTTP responses and MCP tool errors share it.
     pub(crate) fn into_parts(self) -> (StatusCode, ApiErrorResponse) {
         let (status, code, message, errors) = match self {
             Self::NotFound => (
                 StatusCode::NOT_FOUND,
                 "not_found",
-                "Recurso no encontrado",
+                "Resource not found",
                 None,
             ),
             Self::Unauthorized => (
                 StatusCode::UNAUTHORIZED,
                 "unauthorized",
-                "Se requiere autenticación",
+                "Authentication required",
                 None,
             ),
             Self::Forbidden => (
                 StatusCode::FORBIDDEN,
                 "forbidden",
-                "El usuario autenticado no tiene acceso a este recurso",
+                "The authenticated user does not have access to this resource",
                 None,
             ),
             Self::AuthenticationUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "authentication_unavailable",
-                "El servicio de autenticación no está disponible",
+                "Authentication service unavailable",
                 None,
             ),
             Self::RequestTimeout => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "request_timeout",
-                "La operación superó el tiempo máximo permitido",
+                "The operation exceeded the maximum allowed time",
                 None,
             ),
             Self::Internal(error) if crate::database::is_unavailable(&error) => {
-                // Situación temporal de la infraestructura, no un fallo de la operación: el
-                // cliente puede reintentar. Se registra como aviso, sin backtrace.
+                // Temporary infrastructure condition, not a failure of the operation: the
+                // client may retry. Logged as a warning, without a backtrace.
                 tracing::warn!(
                     error = crate::error::describe(&error),
-                    "PostgreSQL no disponible"
+                    "PostgreSQL unavailable"
                 );
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
                     "service_unavailable",
-                    "El servicio no está disponible temporalmente",
+                    "Service temporarily unavailable",
                     None,
                 )
             }
@@ -159,7 +159,7 @@ impl ApiError {
                 (
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "validation_error",
-                    "Los datos de entrada no son válidos",
+                    "Invalid input data",
                     Some(fields),
                 )
             }
@@ -168,17 +168,16 @@ impl ApiError {
                 let (code, message) = match status {
                     StatusCode::UNSUPPORTED_MEDIA_TYPE => (
                         "unsupported_media_type",
-                        "Se requiere Content-Type: application/json",
+                        "Content-Type: application/json is required",
                     ),
                     StatusCode::UNPROCESSABLE_ENTITY => (
                         "invalid_request",
-                        "Faltan campos obligatorios o sus tipos no son válidos",
+                        "Required fields are missing or have invalid types",
                     ),
-                    StatusCode::PAYLOAD_TOO_LARGE => (
-                        "payload_too_large",
-                        "El cuerpo de la petición supera el tamaño permitido",
-                    ),
-                    _ => ("invalid_json", "No se pudo leer el cuerpo JSON"),
+                    StatusCode::PAYLOAD_TOO_LARGE => {
+                        ("payload_too_large", "Request body exceeds the allowed size")
+                    }
+                    _ => ("invalid_json", "Unable to read the JSON body"),
                 };
                 (status, code, message, None)
             }
@@ -187,7 +186,7 @@ impl ApiError {
             Self::InvalidQuery(rejection) => (
                 rejection.status(),
                 "invalid_query",
-                "Los parámetros de consulta no son válidos",
+                "Invalid query parameters",
                 None,
             ),
         };
@@ -216,23 +215,23 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// Registra un error técnico sin datos de filas (ver [`crate::error::describe`]) y, si se
-/// capturó (`RUST_LIB_BACKTRACE=1` o `RUST_BACKTRACE=1`), dónde se creó el `anyhow::Error`:
-/// normalmente el `?` del adaptador que convirtió el error de PostgreSQL.
+/// Logs a technical error without row data (see [`crate::error::describe`]) and, if it was
+/// captured (`RUST_LIB_BACKTRACE=1` or `RUST_BACKTRACE=1`), where the `anyhow::Error` was
+/// created: normally the adapter's `?` that converted the PostgreSQL error.
 fn log_internal_error(error: &anyhow::Error) {
     let backtrace = error.backtrace();
     if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
         tracing::error!(
             error = crate::error::describe(error),
             backtrace = %backtrace,
-            "Error interno"
+            "Internal error"
         );
     } else {
-        tracing::error!(error = crate::error::describe(error), "Error interno");
+        tracing::error!(error = crate::error::describe(error), "Internal error");
     }
 }
 
-/// Respuesta `500` genérica, sin detalles internos. No registra nada: quien la usa ya lo hizo.
+/// Generic `500` response, without internal details. It logs nothing: the caller already did.
 pub(crate) fn internal_error_response() -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -244,7 +243,7 @@ pub(crate) fn internal_error_response() -> Response {
 fn internal_error_body() -> ApiErrorResponse {
     ApiErrorResponse {
         code: "internal_error".into(),
-        message: "No se pudo completar la operación".into(),
+        message: "Unable to complete the operation".into(),
         errors: None,
     }
 }
@@ -272,11 +271,11 @@ fn collect_validation_errors(
                                 .message
                                 .as_deref()
                                 .unwrap_or(match issue.code.as_ref() {
-                                    "length" => "Longitud no válida",
-                                    "range" => "Valor fuera del rango permitido",
-                                    "email" => "Dirección de correo no válida",
-                                    "url" => "URL no válida",
-                                    _ => "Valor no válido",
+                                    "length" => "Invalid length",
+                                    "range" => "Value out of allowed range",
+                                    "email" => "Invalid email address",
+                                    "url" => "Invalid URL",
+                                    _ => "Invalid value",
                                 })
                                 .to_owned(),
                         })
@@ -295,7 +294,7 @@ fn collect_validation_errors(
     }
 }
 
-/// Delega la extracción y validación en axum-valid; solo adapta los errores HTTP.
+/// Delegates extraction and validation to axum-valid; it only adapts the HTTP errors.
 pub struct ValidatedJson<T>(pub T);
 
 impl<S, T> FromRequest<S> for ValidatedJson<T>
@@ -314,7 +313,7 @@ where
     }
 }
 
-/// Delega la extracción y validación de query params en axum-valid.
+/// Delegates query param extraction and validation to axum-valid.
 pub struct ValidatedQuery<T>(pub T);
 
 impl<S, T> FromRequestParts<S> for ValidatedQuery<T>
@@ -363,7 +362,7 @@ mod tests {
 
     #[derive(Deserialize, Validate)]
     struct Child {
-        #[validate(length(min = 1, max = 3, message = "Debe tener entre 1 y 3 caracteres"))]
+        #[validate(length(min = 1, max = 3, message = "Must be between 1 and 3 characters"))]
         name: String,
     }
 
@@ -388,7 +387,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body(response).await["code"], "service_unavailable");
 
-        let response = ApiError::Internal(anyhow::anyhow!("fallo")).into_response();
+        let response = ApiError::Internal(anyhow::anyhow!("failure")).into_response();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(body(response).await["code"], "internal_error");
     }
@@ -417,7 +416,7 @@ mod tests {
             assert_eq!(body["errors"][path][0]["code"], "length");
             assert_eq!(
                 body["errors"][path][0]["message"],
-                "Debe tener entre 1 y 3 caracteres"
+                "Must be between 1 and 3 characters"
             );
         }
         assert!(!body.to_string().contains("sensitive-value"));
@@ -489,7 +488,7 @@ mod tests {
             (
                 ApplicationError::Conflict {
                     code: "user_in_use",
-                    message: "El usuario tiene productos",
+                    message: "The user has products",
                 },
                 StatusCode::CONFLICT,
                 "user_in_use",

@@ -1,43 +1,44 @@
 # wx-api — Wixet API
 
-Infraestructura reutilizable para APIs Axum: arranque HTTP/Lambda con parada ordenada, trazas estructuradas, métricas OpenTelemetry, CORS, autenticación con usuario local hidratado, validación, errores comunes, conexión PostgreSQL, salud y paginación firmada. El paquete Cargo se llama `wx-api` y se importa como `wx_api`.
+Reusable infrastructure for Axum APIs: HTTP/Lambda startup with graceful shutdown, structured traces, OpenTelemetry metrics and traces, CORS, authentication with a hydrated local user, validation, common errors, PostgreSQL connection, health and signed pagination. The Cargo package is called `wx-api` and is imported as `wx_api`.
 
-## Guías
+## Guides
 
-- [`guides::components`]: componentes que declara el `main` (base de datos, cursores, autenticación) y errores de compilación.
-- [`guides::configuration`]: features, variables, TLS, observabilidad, salud, parada ordenada y ciclo de arranque.
-- [`guides::authentication`]: contratos de identidad, verificador JWT (Better Auth, Cognito o genérico), providers propios y seguridad.
-- [`guides::pagination`]: keyset, contexto de cursores y HMAC.
-- [`guides::errors`]: qué error devolver (`404`, `403`, `409`, `422`), cómo detectar conflictos sin carreras, qué hace el núcleo con los errores técnicos (`500`/`503`, logs sin datos de filas, backtrace) y los errores de arranque.
-- [`guides::metrics`]: métricas OpenTelemetry del core, configuración y métricas de negocio.
-- [`guides::metrics_export`]: cómo se exportan las métricas (OTLP o CloudWatch EMF), Lambda, coste y rendimiento.
-- [`guides::transactions`]: atomicidad, orden de decisión y `database::transaction`.
-- [`guides::application_structure`]: organización de aplicaciones, responsabilidades y composición.
-- [`guides::mcp`]: servidor MCP con OAuth (feature `mcp`): modelo de amenazas, diseño de tools, configuración del servidor de autorización y pruebas.
+- [`guides::components`]: components declared by `main` (database, cursors, authentication) and compile errors.
+- [`guides::configuration`]: features, variables, TLS, observability, health, graceful shutdown and startup cycle.
+- [`guides::authentication`]: identity contracts, JWT verifier (Better Auth, Cognito or generic), custom providers and security.
+- [`guides::pagination`]: keyset, cursor context and HMAC.
+- [`guides::errors`]: which error to return (`404`, `403`, `409`, `422`), how to detect conflicts without races, what the core does with technical errors (`500`/`503`, logs without row data, backtrace) and startup errors.
+- [`guides::metrics`]: core OpenTelemetry metrics, configuration and business metrics.
+- [`guides::metrics_export`]: how metrics are exported (OTLP or CloudWatch EMF), Lambda, cost and performance.
+- [`guides::traces`]: OpenTelemetry traces (OTLP): core spans, propagation with `traceparent`, sampling, Lambda and data.
+- [`guides::transactions`]: atomicity, decision order and `database::transaction`.
+- [`guides::application_structure`]: application organization, responsibilities and composition.
+- [`guides::mcp`]: MCP server with OAuth (`mcp` feature): threat model, tool design, authorization server configuration and testing.
 
-## API de composición
+## Composition API
 
-[`run`] recibe los [`Components`] que declara el `main`, los construye y valida, y llama una vez al factory de la aplicación. Este recibe [`Resources`] con solo lo declarado (usar algo no declarado no compila), construye sus repositorios y resolver local, y devuelve [`Application`]. La biblioteca instala las trazas, las capas comunes ([`observability`]), `/openapi.json` y los endpoints de salud, comprueba la conexión si se declaró la base de datos y ejecuta el runtime configurado. Ver [`guides::components`].
+[`run`] receives the [`Components`] declared by `main`, builds and validates them, and calls the application factory once. The factory receives [`Resources`] with only what was declared (using something not declared does not compile), builds its repositories and local resolver, and returns [`Application`]. The library installs tracing, the common layers ([`observability`]), `/openapi.json` and the health endpoints, checks the connection if the database was declared and runs the configured runtime. See [`guides::components`].
 
-[`Resources::auth_service`] construye el provider seleccionado con el [`auth::UserResolver`] de la aplicación; el servicio viaja en el estado de los routers que usan [`auth::CurrentUser`] u [`auth::OptionalUser`]. Con la feature `mcp`, [`Resources::mcp`] construye un servidor MCP con las tools de la aplicación y [`Application::with_mcp`] lo sirve en `/mcp`; ver [`guides::mcp`]. [`Application::into_router`] permite probar el router compuesto sin abrir un listener.
+[`Resources::auth_service`] builds the selected provider with the application's [`auth::UserResolver`]; the service travels in the state of the routers that use [`auth::CurrentUser`] or [`auth::OptionalUser`]. With the `mcp` feature, [`Resources::mcp`] builds an MCP server with the application's tools and [`Application::with_mcp`] serves it at `/mcp`; see [`guides::mcp`]. [`Application::into_router`] lets you test the composed router without opening a listener.
 
-La biblioteca no incluye modelos, consultas, gestión del esquema, autorización de negocio ni aprovisionamiento propios de una aplicación. Tampoco proporciona un CRUD universal.
+The library does not include an application's own models, queries, schema management, business authorization or provisioning. Nor does it provide a universal CRUD.
 
-## Ejemplo y documentación local
+## Example and local documentation
 
-El paquete incluye `examples/minimal.rs`: un `main`, un factory y un resolver que devuelve `None` deliberadamente. `/me` exige usuario local, pero devuelve `403` con una identidad válida mientras no se sustituya ese resolver por una implementación real. El ejemplo declara la operación y su seguridad en OpenAPI; `/health` lo aporta el core.
+The package includes `examples/minimal.rs`: a `main`, a factory and a resolver that deliberately returns `None`. `/me` requires a local user, but returns `403` with a valid identity until that resolver is replaced with a real implementation. The example declares the operation and its security in OpenAPI; `/health` is provided by the core.
 
-`examples/better_auth.rs` y `examples/cognito.rs` se ejecutan contra un emisor real. Cada uno documenta la configuración del emisor, las variables de entorno, cómo obtener un token y la petición a `/me`. Su resolver en memoria da de alta en el primer acceso con `name` y `email` y enlaza por issuer + subject. Sirve solo de ejemplo: no persiste ni se comparte entre instancias.
+`examples/better_auth.rs` and `examples/cognito.rs` run against a real issuer. Each one documents the issuer configuration, the environment variables, how to obtain a token and the request to `/me`. Their in-memory resolver registers users on first access with `name` and `email` and links by issuer + subject. It is only an example: it does not persist and is not shared between instances.
 
 ```sh
 cargo doc -p wx-api --all-features --no-deps --open
 cargo check -p wx-api --example minimal --features auth-better-auth-jwt
-cargo run -p wx-api --example better_auth --features auth-better-auth-jwt  # con AUTH_* del ejemplo
-cargo run -p wx-api --example cognito --features auth-cognito              # con AUTH_COGNITO_*
+cargo run -p wx-api --example better_auth --features auth-better-auth-jwt  # with the example's AUTH_*
+cargo run -p wx-api --example cognito --features auth-cognito              # with AUTH_COGNITO_*
 ```
 
-La aplicación importa Axum desde `wx_api::axum` y mantiene utoipa y validator con la misma versión que `wx-api`, porque sus derives los necesitan directamente. Ver «Dependencias de la API pública» en [`guides::application_structure`](crate::guides::application_structure).
+The application imports Axum from `wx_api::axum` and keeps utoipa and validator at the same version as `wx-api`, because their derives need them directly. See "Public API dependencies" in [`guides::application_structure`](crate::guides::application_structure).
 
-No hay provider predeterminado ni carga automática de `.env`. Las features solo añaden capacidades: el runtime (HTTP o Lambda) se elige al arrancar, según el entorno; ver [`guides::configuration`](crate::guides::configuration).
+There is no default provider and no automatic loading of `.env`. Features only add capabilities: the runtime (HTTP or Lambda) is chosen at startup, depending on the environment; see [`guides::configuration`](crate::guides::configuration).
 
-Los archivos de estas guías se incluyen en el paquete y se incorporan a rustdoc durante la compilación. Si se publica en un registro compatible con docs.rs, la misma documentación puede generarse allí; este paquete todavía no se ha publicado.
+The files of these guides are included in the package and embedded in rustdoc at compile time. If it is published to a docs.rs-compatible registry, the same documentation can be generated there; this package has not been published yet.

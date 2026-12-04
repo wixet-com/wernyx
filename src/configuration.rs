@@ -4,14 +4,14 @@ use axum::http::HeaderValue;
 
 use crate::{error::ConfigError, runtime::Runtime};
 
-/// Límites y políticas aplicados al router compuesto, tanto en HTTP como en Lambda.
+/// Limits and policies applied to the composed router, both over HTTP and on Lambda.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HttpConfiguration {
     pub request_timeout: Duration,
-    /// Orígenes de navegador autorizados por CORS; `None` no añade cabeceras CORS.
+    /// Browser origins allowed by CORS; `None` adds no CORS headers.
     pub cors_origins: Option<Vec<HeaderValue>>,
-    /// Registra `http.server.active_requests`; lo decide el runtime
-    /// (ver [`Runtime::state_metrics`]).
+    /// Records `http.server.active_requests`; decided by the runtime
+    /// (see [`Runtime::state_metrics`]).
     pub state_metrics: bool,
 }
 
@@ -44,31 +44,31 @@ impl HttpConfiguration {
     }
 }
 
-/// Lista separada por comas de orígenes exactos en forma canónica (`https://app.example.com`).
+/// Comma-separated list of exact origins in canonical form (`https://app.example.com`).
 ///
-/// Se rechazan comodines, rutas, barras finales, puertos por defecto explícitos y
-/// mayúsculas en el host: el navegador envía siempre la forma canónica y una entrada que
-/// no coincide con ella nunca autorizaría nada.
+/// Wildcards, paths, trailing slashes, explicit default ports and uppercase hosts are
+/// rejected: the browser always sends the canonical form, and an entry that does not
+/// match it would never authorize anything.
 fn parse_origins(value: &str) -> anyhow::Result<Vec<HeaderValue>> {
     let mut origins = Vec::new();
     for entry in value.split(',').map(str::trim) {
         anyhow::ensure!(
             entry != "*",
-            "CORS_ALLOWED_ORIGINS no admite *: enumerar los orígenes permitidos"
+            "CORS_ALLOWED_ORIGINS does not accept *: list the allowed origins"
         );
         let url =
-            url::Url::parse(entry).map_err(|_| anyhow::anyhow!("Origen CORS inválido: {entry}"))?;
+            url::Url::parse(entry).map_err(|_| anyhow::anyhow!("Invalid CORS origin: {entry}"))?;
         anyhow::ensure!(
             matches!(url.scheme(), "http" | "https"),
-            "Origen CORS inválido: {entry} (solo http o https)"
+            "Invalid CORS origin: {entry} (only http or https)"
         );
         let canonical = url.origin().ascii_serialization();
         anyhow::ensure!(
             canonical == entry,
-            "Origen CORS no canónico: {entry} (usar {canonical}, sin ruta ni barra final)"
+            "Non-canonical CORS origin: {entry} (use {canonical}, without path or trailing slash)"
         );
         let header = HeaderValue::from_str(entry)
-            .map_err(|_| anyhow::anyhow!("Origen CORS inválido: {entry}"))?;
+            .map_err(|_| anyhow::anyhow!("Invalid CORS origin: {entry}"))?;
         if !origins.contains(&header) {
             origins.push(header);
         }
@@ -82,10 +82,10 @@ pub(crate) enum LogFormat {
     Text,
 }
 
-/// Se lee antes que el resto de la configuración para poder instalar el subscriber primero.
+/// Read before the rest of the configuration so the subscriber can be installed first.
 pub(crate) struct LoggingConfiguration {
     pub format: LogFormat,
-    /// Directivas de `RUST_LOG`; `None` equivale a `info`.
+    /// `RUST_LOG` directives; `None` is equivalent to `info`.
     pub filter: Option<String>,
 }
 
@@ -97,7 +97,7 @@ impl LoggingConfiguration {
             Some(_) => {
                 return Err(ConfigError::of(
                     "LOG_FORMAT",
-                    "LOG_FORMAT debe ser json o text",
+                    "LOG_FORMAT must be json or text",
                 ));
             }
         };
@@ -108,9 +108,9 @@ impl LoggingConfiguration {
     }
 }
 
-/// Provider elegido con `AUTH_PROVIDER` y su configuración, validada sin acceder a la red.
+/// Provider selected with `AUTH_PROVIDER` and its configuration, validated without network access.
 pub(crate) enum AuthConfiguration {
-    /// `jwt`, `better-auth-jwt` y `cognito`: el mismo verificador con distinta configuración.
+    /// `jwt`, `better-auth-jwt` and `cognito`: the same verifier with different configuration.
     #[cfg(feature = "auth-jwt")]
     Jwt(crate::auth::providers::jwt::JwtConfig),
 }
@@ -139,7 +139,7 @@ impl AuthConfiguration {
                 #[cfg(not(feature = "auth-jwt"))]
                 return Err(ConfigError::of(
                     "AUTH_PROVIDER",
-                    "El provider requiere compilar con --features auth-jwt",
+                    "The provider requires building with --features auth-jwt",
                 ));
             }
             "better-auth-jwt" => {
@@ -154,7 +154,7 @@ impl AuthConfiguration {
                 #[cfg(not(feature = "auth-better-auth-jwt"))]
                 return Err(ConfigError::of(
                     "AUTH_PROVIDER",
-                    "El provider requiere compilar con --features auth-better-auth-jwt",
+                    "The provider requires building with --features auth-better-auth-jwt",
                 ));
             }
             "cognito" => {
@@ -167,7 +167,7 @@ impl AuthConfiguration {
                         _ => {
                             return Err(ConfigError::of(
                                 "AUTH_COGNITO_TOKEN_USE",
-                                "AUTH_COGNITO_TOKEN_USE debe ser access o id",
+                                "AUTH_COGNITO_TOKEN_USE must be access or id",
                             ));
                         }
                     };
@@ -180,20 +180,21 @@ impl AuthConfiguration {
                 #[cfg(not(feature = "auth-cognito"))]
                 return Err(ConfigError::of(
                     "AUTH_PROVIDER",
-                    "El provider requiere compilar con --features auth-cognito",
+                    "The provider requires building with --features auth-cognito",
                 ));
             }
             _ => Err(ConfigError::of(
                 "AUTH_PROVIDER",
-                "AUTH_PROVIDER debe ser better-auth-jwt, cognito o jwt",
+                "AUTH_PROVIDER must be better-auth-jwt, cognito or jwt",
             )),
         }
     }
 
-    /// Caché y tiempos comunes, y validación completa antes de cualquier descarga.
+    /// Common cache and timing settings, and full validation before any download.
     #[cfg(feature = "auth-jwt")]
     fn jwt(mut config: crate::auth::providers::jwt::JwtConfig) -> Result<Self, ConfigError> {
         config.cache_ttl = seconds("AUTH_JWKS_CACHE_SECONDS", 300, 5..=3600)?;
+        config.max_stale = seconds("AUTH_JWKS_MAX_STALE_SECONDS", 3600, 0..=86_400)?;
         config.request_timeout = seconds("AUTH_HTTP_TIMEOUT_SECONDS", 5, 1..=60)?;
         config.validate()?;
         Ok(Self::Jwt(config))
@@ -204,10 +205,10 @@ pub(crate) fn required(name: &'static str) -> Result<String, ConfigError> {
     std::env::var(name)
         .ok()
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| ConfigError::of(name, format!("Falta configuración obligatoria: {name}")))
+        .ok_or_else(|| ConfigError::of(name, format!("Missing required configuration: {name}")))
 }
 
-/// Variable opcional: ausente o vacía equivale a no configurada.
+/// Optional variable: absent or empty means not configured.
 pub(crate) fn optional(name: &'static str) -> Result<Option<String>, ConfigError> {
     match std::env::var(name) {
         Ok(value) if value.is_empty() => Ok(None),
@@ -215,12 +216,12 @@ pub(crate) fn optional(name: &'static str) -> Result<Option<String>, ConfigError
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(_) => Err(ConfigError::of(
             name,
-            format!("Configuración inválida: {name}"),
+            format!("Invalid configuration: {name}"),
         )),
     }
 }
 
-/// Duración en segundos enteros dentro de `range`; no incluye el valor recibido en el error.
+/// Duration in whole seconds within `range`; the error does not include the received value.
 pub(crate) fn seconds(
     name: &'static str,
     default: u64,
@@ -239,19 +240,19 @@ fn parse_seconds(
         return Ok(Duration::from_secs(default));
     };
     Ok(Duration::from_secs(parse_integer(
-        name, value, range, "segundos",
+        name, value, range, "seconds",
     )?))
 }
 
-/// Entero sin signo dentro de `range`; `unit` solo aparece en el mensaje, que no incluye el
-/// valor recibido.
+/// Unsigned integer within `range`; `unit` only appears in the message, which does not
+/// include the received value.
 pub(crate) fn parse_integer(
     name: &'static str,
     value: &str,
     range: RangeInclusive<u64>,
     unit: &str,
 ) -> Result<u64, ConfigError> {
-    // `u64::from_str` acepta un `+` inicial; exigir solo dígitos.
+    // `u64::from_str` accepts a leading `+`; require digits only.
     Some(value)
         .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|value| value.parse::<u64>().ok())
@@ -260,7 +261,7 @@ pub(crate) fn parse_integer(
             ConfigError::of(
                 name,
                 format!(
-                    "Configuración numérica inválida: {name} (rango {}–{} {unit})",
+                    "Invalid numeric configuration: {name} (range {}–{} {unit})",
                     range.start(),
                     range.end()
                 ),
@@ -299,7 +300,7 @@ mod tests {
             "https://a.example.com,,https://b.example.com",
             "https://user@app.example.com",
         ] {
-            assert!(parse_origins(invalid).is_err(), "aceptó {invalid}");
+            assert!(parse_origins(invalid).is_err(), "accepted {invalid}");
         }
     }
 
@@ -325,7 +326,7 @@ mod tests {
                 .to_string();
             assert_eq!(
                 error,
-                "Configuración numérica inválida: X (rango 1–10 segundos)"
+                "Invalid numeric configuration: X (range 1–10 seconds)"
             );
         }
     }

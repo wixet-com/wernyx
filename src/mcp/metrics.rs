@@ -1,5 +1,5 @@
-//! Métrica de las llamadas a tools, que las métricas HTTP no distinguen: todas son
-//! `POST /mcp` con `200`. Sigue las convenciones semánticas de OpenTelemetry para MCP.
+//! Metric for tool calls, which the HTTP metrics do not distinguish: they are all
+//! `POST /mcp` with `200`. Follows the OpenTelemetry semantic conventions for MCP.
 
 use std::time::Instant;
 
@@ -9,7 +9,7 @@ use opentelemetry::{
     metrics::{Histogram, Meter},
 };
 
-/// Resultado de una llamada: lista cerrada para `error.type`.
+/// Outcome of a call: closed list for `error.type`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Ok,
@@ -36,8 +36,8 @@ impl Outcome {
         }
     }
 
-    /// `None` si terminó bien: `error.type` solo se añade a los fallos.
-    fn error_type(self) -> Option<&'static str> {
+    /// `None` if it finished successfully: `error.type` is only added to failures.
+    pub fn error_type(self) -> Option<&'static str> {
         Some(match self {
             Self::Ok => return None,
             Self::InvalidArguments => "invalid_arguments",
@@ -63,13 +63,13 @@ impl McpMetrics {
             duration: meter
                 .f64_histogram("mcp.server.operation.duration")
                 .with_unit("s")
-                .with_description("Duración de las llamadas a tools MCP")
+                .with_description("Duration of MCP tool calls")
                 .with_boundaries(crate::metrics::DURATION_BOUNDARIES.to_vec())
                 .build(),
         }
     }
 
-    /// `tool` es el nombre registrado de la tool, nunca el recibido.
+    /// `tool` is the registered name of the tool, never the received one.
     pub fn tool_called(&self, tool: &str, outcome: Outcome, started: Instant) {
         let mut attributes = vec![
             KeyValue::new("mcp.method.name", "tools/call"),

@@ -1,89 +1,96 @@
-# Autenticación e identidad
+# Authentication and identity
 
-## Contratos
+## Contracts
 
 ```text
 AuthenticationProvider → AuthIdentity → UserResolver → CurrentUser<User>
 ```
 
-- `AuthenticatedUser` exige `id() -> Uuid` y `email() -> &str`, además de `Clone + Send + Sync + 'static`. No define roles, tenants ni correo verificado.
-- `AuthIdentity` contiene issuer, subject y perfil opcional, y solo se construye con `AuthIdentity::new`, que valida issuer y subject (no vacíos, sin caracteres de control, hasta 2048 y 512 bytes). La identidad externa se enlaza por el par exacto issuer/subject, nunca por coincidencia de email. El identificador local no debe sustituirse por el subject.
-- `UserResolver` pertenece a la aplicación: resuelve ese vínculo y decide el aprovisionamiento. Puede utilizar su propio repositorio y modelo de usuario; la biblioteca no conoce sus tablas.
-- `AuthService<User>` va en el estado de los routers con rutas protegidas (`FromRef`; ver [`guides::components`](crate::guides::components)) y reutiliza la hidratación dentro de la petición, no entre peticiones.
-- `CurrentUser<User>` exige identidad y usuario local. `OptionalUser<User>` solo devuelve `None` ante ausencia real de credenciales: errores e identidades sin vínculo no se degradan a anónimo.
-- Un handler sin extractor de usuario no ejecuta autenticación ni hidratación; su política es pública dentro de la aplicación, sin perjuicio de restricciones externas del gateway.
+- `AuthenticatedUser` requires `id() -> Uuid` and `email() -> &str`, plus `Clone + Send + Sync + 'static`. It does not define roles, tenants or verified email.
+- `AuthIdentity` contains issuer, subject and an optional profile, and is only built with `AuthIdentity::new`, which validates issuer and subject (non-empty, no control characters, up to 2048 and 512 bytes). The external identity is linked by the exact issuer/subject pair, never by email match. The local identifier must not be replaced by the subject.
+- `UserResolver` belongs to the application: it resolves that link and decides provisioning. It can use its own repository and user model; the library does not know its tables.
+- `AuthService<User>` goes in the state of routers with protected routes (`FromRef`; see [`guides::components`](crate::guides::components)) and reuses hydration within the request, not across requests.
+- `CurrentUser<User>` requires an identity and a local user. `OptionalUser<User>` only returns `None` when credentials are actually absent: errors and unlinked identities are not downgraded to anonymous.
+- A handler without a user extractor runs neither authentication nor hydration; its policy is public within the application, regardless of external gateway restrictions.
 
-La frontera HTTP proporciona al caso de uso una identidad confiable y datos de entrada validados; el caso de uso sigue siendo responsable de autorización y reglas de negocio, apoyándose en restricciones SQL y operaciones atómicas.
+The HTTP boundary gives the use case a trusted identity and validated input; the use case remains responsible for authorization and business rules, relying on SQL constraints and atomic operations.
 
-## Perfil opcional
+## Optional profile
 
-Los providers solo propagan `name` y `email` desde un JWT verificado. `AuthProfile::from_claims` (o `AuthProfile::new`) los normaliza con trim y valida antes de entregarlos al resolver; es la única forma de construir un perfil: nombre de 1–100 caracteres sin controles y email válido de hasta 320 caracteres. Si falta alguno, el perfil es `None`; un perfil completo inválido se rechaza.
+Providers only propagate `name` and `email` from a verified JWT. `AuthProfile::from_claims` (or `AuthProfile::new`) normalizes them with trim and validates them before handing them to the resolver; it is the only way to build a profile: a name of 1–100 characters without control characters and a valid email of up to 320 characters. If either is missing, the profile is `None`; an invalid complete profile is rejected.
 
-El perfil no forma parte de la clave externa ni contiene roles o permisos. Un correo firmado no implica correo verificado. El resolver decide si puede crear una cuenta con ese perfil; no debe vincular por email, copiar privilegios ni sobrescribir automáticamente un perfil local existente. Un alta concurrente debe protegerse con integridad y atomicidad en su almacenamiento.
+The profile is not part of the external key and does not contain roles or permissions. A signed email does not imply a verified email. The resolver decides whether it can create an account with that profile; it must not link by email, copy privileges or automatically overwrite an existing local profile. A concurrent sign-up must be protected with integrity and atomicity in its storage.
 
-Eliminar un usuario local no revoca la identidad remota; si el resolver permite aprovisionamiento, un token aún válido podría recrearlo. Las bajas, bloqueos y sincronización son políticas de aplicación.
+Deleting a local user does not revoke the remote identity; if the resolver allows provisioning, a still-valid token could recreate it. Deactivation, blocking and synchronization are application policies.
 
-## Errores
+## Errors
 
-| Caso | Resultado HTTP |
+| Case | HTTP result |
 |---|---|
-| Sin credencial y `CurrentUser` | `401 unauthorized`, con `WWW-Authenticate: Bearer` |
-| Sin credencial y `OptionalUser` | Sin usuario |
-| Credencial inválida, incluso con `OptionalUser` | `401 unauthorized` |
-| Identidad válida sin usuario local resuelto | `403 forbidden` |
-| Perfil completo inválido | `401 unauthorized` |
-| Error del resolver | `500 internal_error`, o `503 service_unavailable` si PostgreSQL no está disponible |
-| No se pueden actualizar las claves necesarias | `503 authentication_unavailable` |
+| No credential and `CurrentUser` | `401 unauthorized`, with `WWW-Authenticate: Bearer` |
+| No credential and `OptionalUser` | No user |
+| Invalid credential, even with `OptionalUser` | `401 unauthorized` |
+| Valid identity without a resolved local user | `403 forbidden` |
+| Invalid complete profile | `401 unauthorized` |
+| Resolver error | `500 internal_error`, or `503 service_unavailable` if PostgreSQL is unavailable |
+| The required keys cannot be refreshed | `503 authentication_unavailable` |
 
-No devolver detalles internos ni registrar tokens, cookies o cabeceras de credencial. Configuración y variables se describen en la guía `configuration` de este paquete.
+Do not return internal details or log tokens, cookies or credential headers. Configuration and variables are described in this package's `configuration` guide.
 
-## Verificador JWT: `jwt`, `better-auth-jwt` y `cognito`
+## JWT verifier: `jwt`, `better-auth-jwt` and `cognito`
 
-Los tres providers son el mismo verificador ([`auth::providers::jwt::JwtProvider`](crate::auth::providers::jwt::JwtProvider)) con distinta configuración. Verifican `Authorization: Bearer` con las claves públicas de un JWKS.
+The three providers are the same verifier ([`auth::providers::jwt::JwtProvider`](crate::auth::providers::jwt::JwtProvider)) with different configuration. They verify `Authorization: Bearer` with the public keys of a JWKS.
 
-**Un único algoritmo, fijado por configuración.** El token no lo elige: si su cabecera `alg` no coincide, se rechaza antes de buscar claves. No se prueban alternativas, y `none` y los algoritmos simétricos (HS*) no existen en este verificador.
+**A single algorithm, fixed by configuration.** The token does not choose it: if its `alg` header does not match, it is rejected before looking up keys. No alternatives are tried, and `none` and symmetric algorithms (HS*) do not exist in this verifier.
 
-| Algoritmo | Clave exigida en el JWKS | Emisores típicos |
+| Algorithm | Key required in the JWKS | Typical issuers |
 |---|---|---|
-| `EdDSA` | OKP/Ed25519, `x` de 32 bytes | Better Auth |
-| `RS256` | RSA de 2048 a 8192 bits, exponente impar | Cognito, Auth0, Keycloak, Entra ID, Google |
-| `ES256` | EC P-256, `x` e `y` de 32 bytes | Emisores con claves de curva elíptica |
+| `EdDSA` | OKP/Ed25519, 32-byte `x` | Better Auth |
+| `RS256` | RSA from 2048 to 8192 bits, odd exponent | Cognito, Auth0, Keycloak, Entra ID, Google |
+| `ES256` | EC P-256, 32-byte `x` and `y` | Issuers with elliptic curve keys |
 
-**Claims.** Se validan la firma, `iss` exacto, la audiencia, `exp`, `nbf` cuando aparece, `sub` e `iat` (no futuro), con 30 segundos de tolerancia. La audiencia se comprueba en `aud` o, para emisores cuyos access tokens no lo llevan, en `client_id` ([`Audience`](crate::auth::providers::jwt::Audience)). Los claims esperados (como `token_use` en Cognito) deben tener exactamente su valor. Un claim de perfil con un tipo distinto de texto invalida el token.
+**Claims.** The signature, exact `iss`, the audience, `exp`, `nbf` when present, `sub` and `iat` (not in the future) are validated, with 30 seconds of leeway. The audience is checked in `aud` or, for issuers whose access tokens do not carry it, in `client_id` ([`Audience`](crate::auth::providers::jwt::Audience)). Expected claims (such as `token_use` in Cognito) must have exactly their value. A profile claim with a type other than string invalidates the token.
 
 **JWKS.**
-- La URL es la configurada, nunca `jku`, `x5u` ni otros campos del token. Se exige HTTPS salvo loopback/localhost, sin credenciales, query ni redirecciones.
-- Solo se usan las claves del tipo, curva y `alg` del algoritmo configurado, con `use` = `sig` y `key_ops` con `verify` cuando aparecen. Las demás se ignoran, porque un JWKS puede publicar claves de cifrado o para otros algoritmos.
-- Una clave aplicable mal formada o débil, o dos con el mismo `kid`, invalidan el JWKS completo. Sin ninguna clave aplicable, el arranque falla.
+- The URL is the configured one, never `jku`, `x5u` or other token fields. HTTPS is required except for loopback/localhost, with no credentials, query or redirects.
+- Only keys of the type, curve and `alg` of the configured algorithm are used, with `use` = `sig` and `key_ops` with `verify` when present. The others are ignored, because a JWKS can publish encryption keys or keys for other algorithms.
+- An applicable key that is malformed or weak, or two with the same `kid`, invalidate the whole JWKS. Without any applicable key, startup fails.
 
-**Límites y caché.** 16 KiB por token, 256 KiB por JWKS y 64 claves. Al construir el provider se descarga un JWKS utilizable o falla el arranque. La caché dura 300 segundos por defecto: la siguiente verificación que la necesite refresca tras caducar, sin tarea periódica. Un `kid` desconocido puede provocar un refresco anticipado con cooldown de 30 segundos. Los refrescos se coordinan entre peticiones, y los fallos y cancelaciones tienen backoff. La caché caducada no se utiliza si no puede actualizarse.
+**Limits and cache.** 16 KiB per token, 256 KiB per JWKS and 64 keys. When the provider is built, a usable JWKS is downloaded or startup fails. The cache lasts `AUTH_JWKS_CACHE_SECONDS` (300 by default).
 
-Planificar la publicación de claves nuevas antes de emitir tokens con ellas. JWKS no comprueba revocación de sesiones: un token puede seguir válido hasta su expiración. Usar tokens cortos cuando corresponda.
+- **Refresh.** With the HTTP runtime and `.auth()`, a background task renews the JWKS at 80 % of the cache lifetime, so requests do not wait for the download; if it fails, it retries every 30 seconds. In Lambda there is no task, because the environment is frozen between invocations: the first verification that finds the cache expired refreshes it. A provider built in `build_app` with `JwtProvider::new` enables the task with [`JwtProvider::spawn_key_refresh`](crate::auth::providers::jwt::JwtProvider::spawn_key_refresh).
+- **Unknown `kid`.** Triggers an early refresh, with a 30-second cooldown. Refreshes are coordinated across requests, and failures and cancellations have a 30-second backoff.
+- **JWKS down.** If the refresh fails, the already known keys are still used up to `AUTH_JWKS_MAX_STALE_SECONDS` (3600 by default, maximum 86400) after the cache expires, and a warning is logged. That way, a brief issuer outage does not leave users with already issued tokens without authentication. A `kid` that was not in the cache gets `503`, as do keys older than that margin. With `0`, an expired cache is never used.
+- **Retired keys.** If a successful refresh no longer includes a key, tokens signed with it are rejected from that moment on, without waiting for the previous margin.
 
-`cargo audit` puede señalar RUSTSEC-2023-0071 en el crate `rsa`, que `jsonwebtoken` incluye siempre. El aviso afecta a descifrar y firmar con una clave privada RSA; este verificador solo comprueba firmas con claves públicas.
+The margin is a trade-off: during that time, a key removed from the JWKS while the issuer was not responding is still accepted. If the issuer rotates keys because of a compromise, reduce it or use `0`.
+
+Plan the publication of new keys before issuing tokens with them. JWKS does not check session revocation: a token can remain valid until it expires. Use short-lived tokens where appropriate.
+
+`cargo audit` may flag RUSTSEC-2023-0071 in the `rsa` crate, which `jsonwebtoken` always includes. The advisory affects decrypting and signing with an RSA private key; this verifier only checks signatures with public keys.
 
 ### Better Auth (`better-auth-jwt`)
 
-[`JwtConfig::better_auth`](crate::auth::providers::jwt::JwtConfig::better_auth): EdDSA/Ed25519, como el plugin JWT predeterminado de Better Auth, y audiencia en `aud`. No necesita claves privadas ni `BETTER_AUTH_SECRET`. El JWT del plugin y la cookie de sesión son credenciales diferentes; usar el JWT como Bearer. `iss`, `aud` y la ruta del JWKS no tienen por qué ser la misma URL: comprobar el contrato del emisor sin desactivar su validación.
+[`JwtConfig::better_auth`](crate::auth::providers::jwt::JwtConfig::better_auth): EdDSA/Ed25519, like the default Better Auth JWT plugin, and audience in `aud`. It needs no private keys or `BETTER_AUTH_SECRET`. The plugin's JWT and the session cookie are different credentials; use the JWT as Bearer. `iss`, `aud` and the JWKS path do not have to be the same URL: check the issuer's contract without disabling its validation.
 
-El ejemplo `examples/better_auth.rs` del paquete incluye la configuración del plugin, las variables y la petición con el token.
+The package's `examples/better_auth.rs` example includes the plugin configuration, the variables and the request with the token.
 
 ### Amazon Cognito (`cognito`)
 
-[`JwtConfig::cognito`](crate::auth::providers::jwt::JwtConfig::cognito) deriva todo del user pool (`<región>_<id>`): issuer `https://cognito-idp.<región>.amazonaws.com/<pool>`, JWKS `<issuer>/.well-known/jwks.json` y RS256. El tipo de token se elige explícitamente:
+[`JwtConfig::cognito`](crate::auth::providers::jwt::JwtConfig::cognito) derives everything from the user pool (`<region>_<id>`): issuer `https://cognito-idp.<region>.amazonaws.com/<pool>`, JWKS `<issuer>/.well-known/jwks.json` and RS256. The token type is chosen explicitly:
 
-| `AUTH_COGNITO_TOKEN_USE` | Cliente comprobado en | `token_use` | Perfil para aprovisionar |
+| `AUTH_COGNITO_TOKEN_USE` | Client checked in | `token_use` | Profile for provisioning |
 |---|---|---|---|
-| `access` (recomendado por AWS para APIs) | `client_id` | `access` | Solo si un trigger *pre token generation* añade `name` y `email` |
-| `id` | `aud` | `id` | `name` y `email` del usuario, si existen esos atributos |
+| `access` (recommended by AWS for APIs) | `client_id` | `access` | Only if a *pre token generation* trigger adds `name` and `email` |
+| `id` | `aud` | `id` | The user's `name` and `email`, if those attributes exist |
 
-Con access tokens sin perfil, una identidad ya vinculada se hidrata con normalidad, pero una nueva no puede aprovisionarse (`403`). El `sub` de Cognito es estable por usuario y pool. Los grupos (`cognito:groups`) y scopes no se propagan: la autorización de negocio es de la aplicación.
+With access tokens without a profile, an already linked identity is hydrated normally, but a new one cannot be provisioned (`403`). The Cognito `sub` is stable per user and pool. Groups (`cognito:groups`) and scopes are not propagated: business authorization belongs to the application.
 
-El ejemplo `examples/cognito.rs` del paquete crea con AWS CLI un user pool, un app client y un usuario de prueba, y muestra cómo obtener un ID o access token y la petición.
+The package's `examples/cognito.rs` example creates a user pool, an app client and a test user with the AWS CLI, and shows how to obtain an ID or access token and the request.
 
-### Configuración propia (`jwt` o programática)
+### Custom configuration (`jwt` or programmatic)
 
-`AUTH_PROVIDER=jwt` admite cualquier emisor compatible indicando algoritmo, issuer, audiencia y JWKS. Para ajustes que no tienen variable (`Audience::ClientId`, claims esperados), construir el provider en `build_app` sin declarar `.auth()`:
+`AUTH_PROVIDER=jwt` supports any compatible issuer by specifying algorithm, issuer, audience and JWKS. For settings that have no variable (`Audience::ClientId`, expected claims), build the provider in `build_app` without declaring `.auth()`:
 
 ```rust,no_run
 # #[cfg(feature = "auth-jwt")]
@@ -103,11 +110,11 @@ let auth = AuthService::new(JwtProvider::new(config).await?, resolver);
 # }
 ```
 
-`JwtProvider::new` devuelve [`wx_api::Error`](crate::Error): `Configuration` si la configuración no es válida (con [`ConfigError::setting`](crate::ConfigError::setting)) y `AuthenticationUnavailable` si el JWKS no responde o no tiene claves para el algoritmo. Con `?` en `build_app`, `run` conserva esa variante.
+`JwtProvider::new` returns [`wx_api::Error`](crate::Error): `Configuration` if the configuration is invalid (with [`ConfigError::setting`](crate::ConfigError::setting)) and `AuthenticationUnavailable` if the JWKS does not respond or has no keys for the algorithm. With `?` in `build_app`, `run` keeps that variant.
 
-## Provider propio
+## Custom provider
 
-Una aplicación con otra credencial (API keys, sesiones, mTLS en el gateway…) implementa [`AuthenticationProvider`](crate::auth::AuthenticationProvider) y construye el servicio en `build_app`, sin declarar `.auth()`. Así `AUTH_PROVIDER` no se lee y el provider puede usar recursos de la aplicación, como el pool. Sus errores de configuración siguen deteniendo el arranque antes de servir.
+An application with another credential (API keys, sessions, mTLS at the gateway…) implements [`AuthenticationProvider`](crate::auth::AuthenticationProvider) and builds the service in `build_app`, without declaring `.auth()`. That way `AUTH_PROVIDER` is not read and the provider can use application resources, such as the pool. Its configuration errors still stop startup before serving.
 
 ```rust
 use wx_api::axum::http::request::Parts;
@@ -119,7 +126,7 @@ use wx_api::{
 const ISSUER: &str = "urn:example:api-keys";
 
 struct ApiKeyProvider {
-    // Por ejemplo, el pool para buscar las claves con SQL parametrizado.
+    // For example, the pool to look up keys with parameterized SQL.
 }
 
 impl ApiKeyProvider {
@@ -130,7 +137,7 @@ impl ApiKeyProvider {
 
 impl AuthenticationProvider for ApiKeyProvider {
     async fn authenticate(&self, parts: &Parts) -> Result<Option<AuthIdentity>, ApiError> {
-        // Mismo parseo estricto que los providers incluidos: sin cabecera → anónimo.
+        // Same strict parsing as the built-in providers: no header → anonymous.
         let Some(key) = bearer_token(parts)? else {
             return Ok(None);
         };
@@ -146,21 +153,21 @@ impl AuthenticationProvider for ApiKeyProvider {
 }
 ```
 
-Reglas para un provider propio, las mismas que cumplen los incluidos:
-- Devolver `Ok(None)` solo ante ausencia real de credencial. Una credencial presente pero inválida es `Unauthorized`, y un fallo de una dependencia es `AuthenticationUnavailable`.
-- Construir la identidad con `AuthIdentity::new` y el perfil con `AuthProfile::from_claims`, solo con datos verificados.
-- Un issuer propio y estable por fuente de identidad: el enlace es el par issuer/subject.
-- No registrar la credencial ni incluirla en errores.
+Rules for a custom provider, the same ones the built-in providers follow:
+- Return `Ok(None)` only when the credential is actually absent. A credential that is present but invalid is `Unauthorized`, and a dependency failure is `AuthenticationUnavailable`.
+- Build the identity with `AuthIdentity::new` and the profile with `AuthProfile::from_claims`, only with verified data.
+- An issuer of its own, stable per identity source: the link is the issuer/subject pair.
+- Do not log the credential or include it in errors.
 
-## AWS HTTP API v2 y Lambda
+## AWS HTTP API v2 and Lambda
 
-En Lambda la API verifica el token igual que fuera de ella: `runtime-lambda` más la feature del verificador (`auth-better-auth-jwt`, `auth-cognito` o `auth-jwt`). API Gateway reenvía la petición sin authorizer JWT: un mismo camino de verificación en todos los runtimes, con las mismas respuestas `401`/`403`, sin la restricción a RSA del authorizer nativo y compatible con MCP, cuyo `401` debe llevar una cabecera `WWW-Authenticate` que el gateway no genera.
+In Lambda the API verifies the token the same way as outside it: `runtime-lambda` plus the verifier feature (`auth-better-auth-jwt`, `auth-cognito` or `auth-jwt`). API Gateway forwards the request without a JWT authorizer: a single verification path in every runtime, with the same `401`/`403` responses, without the native authorizer's restriction to RSA and compatible with MCP, whose `401` must carry a `WWW-Authenticate` header that the gateway does not generate.
 
-Obligaciones del despliegue:
+Deployment obligations:
 
-1. No asignar un authorizer JWT a las rutas: rechazaría peticiones antes de la API, con otro formato de error.
-2. Restringir `lambda:InvokeFunction` al API/cuenta permitidos mediante IAM, `SourceArn` y `SourceAccount`, y no habilitar acceso directo ni Function URLs públicas.
-3. Configurar red, TLS PostgreSQL y secretos independientemente de JWT. La función necesita salida a Internet (o al emisor) para descargar el JWKS en cada arranque en frío.
-4. Limitar peticiones en el gateway (*throttling*) o con WAF: las peticiones sin token también invocan la función.
+1. Do not assign a JWT authorizer to the routes: it would reject requests before the API, with a different error format.
+2. Restrict `lambda:InvokeFunction` to the allowed API/account through IAM, `SourceArn` and `SourceAccount`, and do not enable direct access or public Function URLs.
+3. Configure networking, PostgreSQL TLS and secrets independently of JWT. The function needs outbound access to the Internet (or to the issuer) to download the JWKS on each cold start.
+4. Limit requests at the gateway (*throttling*) or with WAF: requests without a token also invoke the function.
 
-Las pruebas locales no validan un despliegue real ni sus permisos IAM.
+Local tests do not validate a real deployment or its IAM permissions.

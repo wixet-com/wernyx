@@ -1,35 +1,35 @@
-# Errores de negocio
+# Business errors
 
-Los casos de uso devuelven [`ApplicationError`](crate::application::ApplicationError) y el handler lo convierte en [`ApiError`](crate::http::ApiError) con `?`. Cada variante tiene un único código HTTP y el mismo sobre JSON (`code`, `message`), sin detalles internos.
+Use cases return [`ApplicationError`](crate::application::ApplicationError) and the handler converts it into [`ApiError`](crate::http::ApiError) with `?`. Each variant has a single HTTP status and the same JSON envelope (`code`, `message`), without internal details.
 
-## Qué variante usar
+## Which variant to use
 
-Elegir con esta tabla, en orden; la primera fila que encaje decide:
+Choose with this table, in order; the first row that fits decides:
 
-| La operación no puede completarse porque… | Dónde se decide | Resultado |
+| The operation cannot complete because… | Where it is decided | Result |
 |---|---|---|
-| La entrada no cumple una regla que depende **solo de la petición** (formato, longitud, rango, coherencia entre campos) | Frontera HTTP, con `validator` (incluido `#[validate(schema)]` para reglas entre campos) | `422 validation_error` |
-| El recurso no existe, o la identidad **no debe saber que existe** (pertenece a otro propietario) | Caso de uso o SQL con el propietario | `ApplicationError::NotFound` → `404` |
-| La identidad **puede saber que el recurso existe**, pero no realizar esa operación (lo lee, pero no puede editarlo) | Caso de uso | `ApplicationError::Forbidden` → `403` |
-| Choca con el **estado guardado**: duplicado, tiene dependientes, estado que ya no lo permite, cupo agotado | SQL (restricción o sentencia condicional), traducido en el adaptador | `ApplicationError::Conflict { code, message }` → `409` |
-| Fallo técnico: base de datos, red, dato inesperado | Adaptador | `ApplicationError::Internal` (vía `?`) → `500`, o `503` si PostgreSQL no está disponible (ver «Errores técnicos») |
+| The input breaks a rule that depends **only on the request** (format, length, range, consistency between fields) | HTTP boundary, with `validator` (including `#[validate(schema)]` for cross-field rules) | `422 validation_error` |
+| The resource does not exist, or the identity **must not know it exists** (it belongs to another owner) | Use case or SQL with the owner | `ApplicationError::NotFound` → `404` |
+| The identity **may know the resource exists**, but cannot perform that operation (it can read it, but not edit it) | Use case | `ApplicationError::Forbidden` → `403` |
+| It clashes with the **stored state**: duplicate, has dependents, a state that no longer allows it, quota exhausted | SQL (constraint or conditional statement), translated in the adapter | `ApplicationError::Conflict { code, message }` → `409` |
+| Technical failure: database, network, unexpected data | Adapter | `ApplicationError::Internal` (via `?`) → `500`, or `503` if PostgreSQL is unavailable (see "Technical errors") |
 
-No hay una variante genérica de «regla de negocio». Una regla que solo mira la petición es validación de entrada; una regla que mira lo guardado es un conflicto.
+There is no generic "business rule" variant. A rule that only looks at the request is input validation; a rule that looks at stored data is a conflict.
 
-Usar `NotFound` en lugar de `Forbidden` cuando la respuesta revelaría la existencia de datos ajenos. Ante la duda entre ambas, `NotFound`.
+Use `NotFound` instead of `Forbidden` when the response would reveal the existence of someone else's data. When in doubt between the two, `NotFound`.
 
-## Conflictos
+## Conflicts
 
-- `code` es estable, en `snake_case`, y describe el hecho desde el punto de vista del cliente: `email_taken`, `user_in_use`, `order_already_shipped`. Forma parte del contrato público: el cliente lo usa para decidir, así que no se renombra.
-- `message` es un texto fijo en español para mostrar o registrar. No se traduce ni se configura: el contrato estable es `code` (y, en los errores de validación, el campo y el `code` de cada problema), y un cliente en otro idioma traduce a partir de ellos. Si aparece esa necesidad, se acordará una traducción en el núcleo antes que mensajes por aplicación. Ambos campos son `&'static str`: nunca incluyen valores recibidos, IDs ni datos de otras filas.
-- Documentar cada `code` en la anotación OpenAPI del handler: `(status = 409, description = "`email_taken`: …", body = ApiErrorResponse)`.
-- El caso de uso construye el `Conflict` a partir de un **enum de resultado del dominio** devuelto por el repositorio; el repositorio no conoce `ApplicationError`.
+- `code` is stable, in `snake_case`, and describes the fact from the client's point of view: `email_taken`, `user_in_use`, `order_already_shipped`. It is part of the public contract: the client uses it to decide, so it is not renamed.
+- `message` is a fixed English text to display or log. It is not translated or configured: the stable contract is `code` (and, in validation errors, the field and the `code` of each issue), and a client in another language translates from them. If that need arises, a translation in the core will be agreed rather than per-application messages. Both fields are `&'static str`: they never include received values, IDs or data from other rows.
+- Document each `code` in the handler's OpenAPI annotation: `(status = 409, description = "`email_taken`: …", body = ApiErrorResponse)`.
+- The use case builds the `Conflict` from a **domain outcome enum** returned by the repository; the repository does not know `ApplicationError`.
 
-### Detectarlos sin carreras
+### Detecting them without races
 
-La base de datos decide en la misma sentencia que escribe. No consultar primero y escribir después: entre ambas llamadas otra petición puede cambiar el estado.
+The database decides in the same statement that writes. Do not query first and write afterwards: between both calls another request can change the state.
 
-1. **Restricción propia** (`UNIQUE`, `CHECK`, `EXCLUDE`, o una FK de la tabla que se escribe): declararla con nombre explícito en el esquema y traducir su violación en el adaptador con [`database::violated_constraint`](crate::database::violated_constraint):
+1. **Own constraint** (`UNIQUE`, `CHECK`, `EXCLUDE`, or an FK of the table being written): declare it with an explicit name in the schema and translate its violation in the adapter with [`database::violated_constraint`](crate::database::violated_constraint):
 
    ```rust,ignore
    // domain/repository.rs
@@ -49,14 +49,14 @@ La base de datos decide en la misma sentencia que escribe. No consultar primero 
        UserCreation::Created(user) => Ok(user),
        UserCreation::EmailTaken => Err(ApplicationError::Conflict {
            code: "email_taken",
-           message: "El email ya está registrado",
+           message: "The email is already registered",
        }),
    }
    ```
 
-   Comparar siempre con el nombre de la restricción, nunca solo con el SQLSTATE: otra restricción de la misma clase es otro error y debe seguir siendo `500`.
+   Always compare with the constraint name, never only with the SQLSTATE: another constraint of the same class is a different error and must still be `500`.
 
-2. **Fila referenciada desde otro módulo** (borrar un usuario que aún tiene pedidos): la FK está en la tabla del otro módulo y su nombre es un detalle de ese módulo, así que el adaptador del padre no lo compara. Reconocer la violación con [`database::is_referenced`](crate::database::is_referenced), que acepta tanto `ON DELETE RESTRICT` (23001) como `NO ACTION` (23503), y describir el hecho sin nombrar al otro módulo:
+2. **Row referenced from another module** (deleting a user who still has orders): the FK is in the other module's table and its name is a detail of that module, so the parent's adapter does not compare it. Recognize the violation with [`database::is_referenced`](crate::database::is_referenced), which accepts both `ON DELETE RESTRICT` (23001) and `NO ACTION` (23503), and describe the fact without naming the other module:
 
    ```rust,ignore
    pub enum UserDeletion { Deleted, NotFound, InUse }
@@ -67,51 +67,51 @@ La base de datos decide en la misma sentencia que escribe. No consultar primero 
        Err(error) if is_referenced(&error) => Ok(UserDeletion::InUse),
        Err(error) => Err(error.into()),
    }
-   // → Conflict { code: "user_in_use", message: "El usuario tiene datos asociados y no puede eliminarse" }
+   // → Conflict { code: "user_in_use", message: "The user has associated data and cannot be deleted" }
    ```
 
-   Usarlo solo en una sentencia que borra filas propias o cambia su clave: ahí ese SQLSTATE solo puede significar que otra tabla las referencia. Si el cliente necesita saber qué le impide borrar, la operación que lo explica pertenece a un módulo que conoce a ambos (ver «Entre módulos» en `guides::application_structure`).
+   Use it only in a statement that deletes the module's own rows or changes their key: there, that SQLSTATE can only mean that another table references them. If the client needs to know what prevents the deletion, the operation that explains it belongs to a module that knows both (see "Between modules" in `guides::application_structure`).
 
-3. **Condición de estado** (pedido aún no enviado, saldo suficiente): `UPDATE … WHERE <condición> RETURNING` y distinguir «no existe» de «no cumple» en la misma sentencia o con un enum de resultado, según `guides::transactions`.
+3. **State condition** (order not yet shipped, sufficient balance): `UPDATE … WHERE <condition> RETURNING` and distinguish "does not exist" from "does not qualify" in the same statement or with an outcome enum, as described in `guides::transactions`.
 
-Probar cada conflicto contra PostgreSQL a través del router: estado inicial, respuesta `409` con su `code` y ausencia de cambios.
+Test each conflict against PostgreSQL through the router: initial state, `409` response with its `code` and no changes.
 
-## Errores técnicos
+## Technical errors
 
-Los errores que la aplicación no espera (repositorios, resolvers, cuerpo de [`database::transaction`](crate::database::transaction), `build_app`) viajan como [`anyhow::Error`](crate::anyhow), reexportado por `wx_api`. La biblioteca no conoce sus tipos: solo los registra y los traduce a una respuesta. El adaptador los propaga con `?`; no se crean tipos de error propios para ellos ni variantes nuevas de `ApplicationError`.
+Errors the application does not expect (repositories, resolvers, the body of [`database::transaction`](crate::database::transaction), `build_app`) travel as [`anyhow::Error`](crate::anyhow), re-exported by `wx_api`. The library does not know their types: it only logs them and translates them into a response. The adapter propagates them with `?`; no custom error types or new `ApplicationError` variants are created for them.
 
-El núcleo decide la respuesta sin intervención de la aplicación:
+The core decides the response without the application's involvement:
 
-| Causa en la cadena del error | Respuesta | Log |
+| Cause in the error chain | Response | Log |
 |---|---|---|
-| PostgreSQL no disponible: pool agotado o cerrado, conexión imposible o perdida, servidor apagándose o sin conexiones libres (`57P01`–`57P03`, `53300`) | `503 service_unavailable`: el cliente puede reintentar | `warn` «PostgreSQL no disponible» |
-| Cualquier otra | `500 internal_error` | `error` «Error interno», con backtrace si se capturó |
+| PostgreSQL unavailable: pool exhausted or closed, connection impossible or lost, server shutting down or without free connections (`57P01`–`57P03`, `53300`) | `503 service_unavailable`: the client may retry | `warn` "PostgreSQL unavailable" |
+| Anything else | `500 internal_error` | `error` "Internal error", with a backtrace if one was captured |
 
-[`database::is_unavailable`](crate::database::is_unavailable) hace esa clasificación y recorre la cadena de causas, así que funciona aunque el error llegue envuelto en `.context(…)`, en `ApplicationError::Internal` o en [`TransactionError`](crate::database::TransactionError). Un adaptador no HTTP (una cola, un cron) puede usarla para decidir si reintenta.
+[`database::is_unavailable`](crate::database::is_unavailable) performs that classification and walks the cause chain, so it works even if the error arrives wrapped in `.context(…)`, in `ApplicationError::Internal` or in [`TransactionError`](crate::database::TransactionError). A non-HTTP adapter (a queue, a cron job) can use it to decide whether to retry.
 
-Los logs muestran la cadena de causas **sin datos de filas**: de los errores de PostgreSQL se conservan severidad, mensaje, SQLSTATE, restricción, tabla y columna, pero no `DETAIL` ni `HINT`, que incluyen valores (`Key (email)=(ana@example.com) already exists`). En los errores de datos (clase `22`) también se omite el mensaje, porque cita el valor rechazado. No registrar por cuenta propia `{error:#}` o `{error:?}` de un `anyhow::Error` que pueda contener un error de PostgreSQL: devolverlo y dejar que lo registre la frontera.
+Logs show the cause chain **without row data**: for PostgreSQL errors, severity, message, SQLSTATE, constraint, table and column are kept, but not `DETAIL` or `HINT`, which include values (`Key (email)=(ana@example.com) already exists`). For data errors (class `22`) the message is also omitted, because it quotes the rejected value. Do not log `{error:#}` or `{error:?}` of an `anyhow::Error` that may contain a PostgreSQL error yourself: return it and let the boundary log it.
 
-### Saber dónde ocurrió
+### Knowing where it happened
 
-Un `unwrap` indica la línea porque el pánico se produce allí. Con `?` el error sube hasta la frontera, pero `anyhow` puede guardar dónde se creó:
+An `unwrap` points to the line because the panic happens there. With `?` the error goes up to the boundary, but `anyhow` can store where it was created:
 
-1. **Backtrace.** `anyhow` captura uno al crear el `anyhow::Error`, es decir, en el `?` del adaptador que convirtió el error de PostgreSQL o de red. Se activa al arrancar con `RUST_LIB_BACKTRACE=1` (solo errores) o `RUST_BACKTRACE=1` (también pánicos); sin ellas no se captura y no cuesta nada. El log «Error interno» añade entonces el campo `backtrace`. Los `503` no lo incluyen: no son un fallo del código.
-2. **Archivo y línea en release.** El perfil `release` no incluye información de depuración, así que el backtrace solo muestra nombres de funciones, que normalmente bastan. Para archivo y línea, añadir `[profile.release] debug = "line-tables-only"` en el `Cargo.toml` de la aplicación. No cambia la velocidad, pero sí el tamaño: en la aplicación de referencia, con todas las features, el binario pasa de 21 MB a 95 MB (de 7 a 24 MB comprimido), lo que cuenta en el paquete de Lambda y en las imágenes de contenedor. Puede activarse solo en un despliegue de diagnóstico con `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`, sin cambiar el `Cargo.toml`.
-3. **Contexto.** `.context("creando el pedido")` en el adaptador añade un eslabón legible a la cadena, útil cuando la misma consulta se usa desde varios sitios. El texto es fijo: sin valores recibidos ni IDs.
-4. **Correlación.** Cada log de una petición lleva el span con la ruta, el método y el `request_id`, que también se devuelve en la cabecera `x-request-id`.
+1. **Backtrace.** `anyhow` captures one when the `anyhow::Error` is created, that is, at the `?` in the adapter that converted the PostgreSQL or network error. It is enabled at startup with `RUST_LIB_BACKTRACE=1` (errors only) or `RUST_BACKTRACE=1` (panics too); without them nothing is captured and it costs nothing. The "Internal error" log then adds the `backtrace` field. `503`s do not include it: they are not a code failure.
+2. **File and line in release.** The `release` profile does not include debug information, so the backtrace only shows function names, which are usually enough. For file and line, add `[profile.release] debug = "line-tables-only"` to the application's `Cargo.toml`. It does not change speed, but it does change size: in the reference application, with all features, the binary grows from 21 MB to 95 MB (from 7 to 24 MB compressed), which matters for the Lambda package and container images. It can be enabled only for a diagnostic deployment with `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`, without changing `Cargo.toml`.
+3. **Context.** `.context("creating the order")` in the adapter adds a readable link to the chain, useful when the same query is used from several places. The text is fixed: no received values or IDs.
+4. **Correlation.** Each log of a request carries the span with the route, the method and the `request_id`, which is also returned in the `x-request-id` header.
 
-Los resultados de negocio (`NotFound`, `Conflict`…) no son errores técnicos: no crean `anyhow::Error` ni capturan backtrace.
+Business outcomes (`NotFound`, `Conflict`…) are not technical errors: they do not create an `anyhow::Error` or capture a backtrace.
 
-## Errores de arranque
+## Startup errors
 
-[`run`](crate::run) devuelve [`wx_api::Error`](crate::Error), que `main` puede devolver tal cual (`async fn main() -> Result<(), wx_api::Error>`). Su `Debug`, que Rust imprime al salir con error, muestra el mensaje, la cadena de causas saneada y el backtrace si se capturó.
+[`run`](crate::run) returns [`wx_api::Error`](crate::Error), which `main` can return as is (`async fn main() -> Result<(), wx_api::Error>`). Its `Debug`, which Rust prints when exiting with an error, shows the message, the sanitized cause chain and the backtrace if one was captured.
 
-| Variante | Qué hacer |
+| Variant | What to do |
 |---|---|
-| `Configuration(ConfigError)` | Corregir la variable; [`ConfigError::setting`](crate::ConfigError::setting) dice cuál. El mensaje nunca incluye el valor. |
-| `DatabaseUnavailable` | PostgreSQL no respondió al comprobar la conexión: puede ser temporal. |
-| `AuthenticationUnavailable` | El emisor de tokens no respondió o su JWKS no tiene claves para la configuración. |
-| `Application` | Error propio de la aplicación: lo devolvió `build_app`, o el `main` lo envolvió (`.map_err(wx_api::Error::Application)`, p. ej. al leer secretos). |
-| `Runtime` | No se pudo abrir el puerto, instalar las señales o atender Lambda. |
+| `Configuration(ConfigError)` | Fix the variable; [`ConfigError::setting`](crate::ConfigError::setting) says which one. The message never includes the value. |
+| `DatabaseUnavailable` | PostgreSQL did not respond when checking the connection: it may be temporary. |
+| `AuthenticationUnavailable` | The token issuer did not respond or its JWKS has no keys for the configuration. |
+| `Application` | The application's own error: `build_app` returned it, or `main` wrapped it (`.map_err(wx_api::Error::Application)`, e.g. when reading secrets). |
+| `Runtime` | The port could not be opened, the signals could not be installed or Lambda could not be served. |
 
-El enum es `#[non_exhaustive]`: un `match` necesita un brazo `_`. Si `build_app` devuelve con `?` un error de la biblioteca (por ejemplo, de `auth_service`), `run` conserva su variante.
+The enum is `#[non_exhaustive]`: a `match` needs a `_` arm. If `build_app` returns a library error with `?` (for example, from `auth_service`), `run` keeps its variant.

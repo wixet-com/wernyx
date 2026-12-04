@@ -1,20 +1,20 @@
-//! Exportador CloudWatch Embedded Metric Format (EMF), elegido con `OTEL_METRICS_EXPORTER=emf`.
+//! CloudWatch Embedded Metric Format (EMF) exporter, selected with `OTEL_METRICS_EXPORTER=emf`.
 //!
-//! Escribe cada exportación como líneas JSON en stdout. En Lambda, CloudWatch Logs recibe stdout
-//! y extrae las métricas sin collector, red ni espera. Fuera de Lambda hace falta el agente de
-//! CloudWatch para que se extraigan; AWS recomienda OTLP en contenedores.
+//! Writes each export as JSON lines to stdout. On Lambda, CloudWatch Logs receives stdout and
+//! extracts the metrics with no collector, network or wait. Outside Lambda the CloudWatch agent
+//! is required to extract them; AWS recommends OTLP in containers.
 //!
 //! Formato: <https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format_Specification.html>.
-//! Las decisiones que el formato deja abiertas siguen al exportador `awsemf` del collector de
-//! AWS, para que cambiar de un camino a otro no cambie el significado de las series:
+//! The choices the format leaves open follow the `awsemf` exporter of the AWS collector, so that
+//! switching from one path to the other does not change the meaning of the series:
 //!
-//! - Temporalidad delta: cada documento lleva lo ocurrido desde la exportación anterior.
-//! - Contadores y gauges: un número. Histogramas: conjunto estadístico `Count`/`Sum`/`Min`/`Max`
-//!   (sin percentiles).
-//! - Dimensiones: solo los atributos de cada métrica. En CloudWatch cada combinación de
-//!   dimensiones es una métrica facturada: los atributos de recurso (`service.instance.id`,
-//!   `faas.*`) cambian con cada entorno y van como campos del log, consultables con Logs
-//!   Insights, nunca como dimensiones.
+//! - Delta temporality: each document carries what happened since the previous export.
+//! - Counters and gauges: a single number. Histograms: `Count`/`Sum`/`Min`/`Max` statistic set
+//!   (no percentiles).
+//! - Dimensions: only each metric's own attributes. In CloudWatch every combination of
+//!   dimensions is a billed metric: resource attributes (`service.instance.id`, `faas.*`)
+//!   change with each environment and go as log fields, queryable with Logs Insights, never as
+//!   dimensions.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -34,12 +34,12 @@ use opentelemetry_sdk::{
 };
 use serde_json::{Map, Value, json};
 
-/// Límite de definiciones de métrica por documento que impone CloudWatch.
+/// Limit on metric definitions per document imposed by CloudWatch.
 const MAX_METRICS_PER_DOCUMENT: usize = 100;
-/// Límite de dimensiones por conjunto que impone CloudWatch.
+/// Limit on dimensions per set imposed by CloudWatch.
 const MAX_DIMENSIONS: usize = 30;
 
-/// Destino de las líneas: stdout en producción, memoria en las pruebas.
+/// Destination of the lines: stdout in production, memory in tests.
 type Sink = Box<dyn Fn(&[u8]) -> std::io::Result<()> + Send + Sync>;
 
 pub(crate) struct EmfExporter {
@@ -48,12 +48,12 @@ pub(crate) struct EmfExporter {
 }
 
 impl EmfExporter {
-    /// Exportador que escribe en stdout con el namespace de CloudWatch indicado.
+    /// Exporter that writes to stdout with the given CloudWatch namespace.
     pub fn stdout(namespace: String) -> Self {
         Self::new(
             namespace,
             Box::new(|bytes| {
-                // Un único bloqueo por exportación: las líneas no se mezclan con los logs.
+                // A single lock per export: the lines are not interleaved with the logs.
                 let mut stdout = std::io::stdout().lock();
                 stdout.write_all(bytes)?;
                 stdout.flush()
@@ -65,7 +65,7 @@ impl EmfExporter {
         Self { namespace, sink }
     }
 
-    /// Documentos EMF, uno por línea, de una exportación.
+    /// EMF documents of one export, one per line.
     fn render(&self, metrics: &ResourceMetrics, timestamp_ms: u64) -> String {
         let properties = resource_properties(metrics.resource());
         let mut groups: BTreeMap<Vec<(String, String)>, Vec<Entry>> = BTreeMap::new();
@@ -92,10 +92,10 @@ impl EmfExporter {
             }
         }
         for name in rejected {
-            // Sin los valores: podrían ser datos recibidos.
+            // Without the values: they could be received data.
             tracing::warn!(
                 metric = %name,
-                "Métrica con atributos no admitidos por CloudWatch EMF; se descarta el punto"
+                "Metric with attributes not supported by CloudWatch EMF; dropping the data point"
             );
         }
 
@@ -118,7 +118,7 @@ impl EmfExporter {
         timestamp_ms: u64,
     ) -> Value {
         let mut root = Map::new();
-        // Orden de inserción: las dimensiones y los valores prevalecen sobre el recurso.
+        // Insertion order: dimensions and values take precedence over the resource.
         for (key, value) in properties.iter().chain(dimensions) {
             root.insert(key.clone(), Value::String(value.clone()));
         }
@@ -160,7 +160,7 @@ impl PushMetricExporter for EmfExporter {
             return Ok(());
         }
         (self.sink)(output.as_bytes()).map_err(|error| {
-            OTelSdkError::InternalFailure(format!("no se pudieron escribir las métricas: {error}"))
+            OTelSdkError::InternalFailure(format!("failed to write the metrics: {error}"))
         })
     }
 
@@ -183,8 +183,8 @@ struct Entry {
     value: Value,
 }
 
-/// Reparte las métricas de un mismo conjunto de dimensiones en documentos válidos: como mucho
-/// [`MAX_METRICS_PER_DOCUMENT`] y sin repetir nombre (cada valor es un campo del documento).
+/// Splits the metrics of a single dimension set into valid documents: at most
+/// [`MAX_METRICS_PER_DOCUMENT`] each and no repeated name (each value is a document field).
 fn documents(entries: Vec<Entry>) -> Vec<Vec<Entry>> {
     let mut documents: Vec<Vec<Entry>> = Vec::new();
     for entry in entries {
@@ -200,7 +200,7 @@ fn documents(entries: Vec<Entry>) -> Vec<Vec<Entry>> {
     documents
 }
 
-/// Atributos del recurso que acompañan a cada documento, salvo los del propio SDK.
+/// Resource attributes that accompany each document, except the SDK's own.
 fn resource_properties(resource: &Resource) -> Vec<(String, String)> {
     resource
         .iter()
@@ -209,7 +209,7 @@ fn resource_properties(resource: &Resource) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Dimensiones ordenadas por clave, o `None` si CloudWatch rechazaría el documento entero.
+/// Dimensions sorted by key, or `None` if CloudWatch would reject the whole document.
 fn dimensions(attributes: Vec<&KeyValue>) -> Option<Vec<(String, String)>> {
     if attributes.len() > MAX_DIMENSIONS {
         return None;
@@ -228,14 +228,14 @@ fn dimensions(attributes: Vec<&KeyValue>) -> Option<Vec<(String, String)>> {
     Some(dimensions)
 }
 
-/// Restricción de CloudWatch para nombres y valores: ASCII imprimible, no vacío ni solo espacios.
+/// CloudWatch restriction for names and values: printable ASCII, non-empty, not only spaces.
 pub(crate) fn printable_ascii(text: &str, max_len: usize) -> bool {
     !text.trim().is_empty()
         && text.len() <= max_len
         && text.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
 }
 
-/// Valor numérico de un punto. CloudWatch no admite NaN ni infinitos.
+/// Numeric value of a point. CloudWatch does not accept NaN or infinities.
 trait Measurement: Copy {
     fn to_json(self) -> Option<Value>;
     fn to_f64(self) -> f64;
@@ -306,10 +306,11 @@ fn data_points<T: Measurement>(data: &MetricData<T>, push: &mut impl FnMut(Vec<&
     }
 }
 
-/// Conjunto estadístico de un histograma, como lo publica el exportador `awsemf` de AWS.
+/// Statistic set of a histogram, as published by the AWS `awsemf` exporter.
 ///
-/// El SDK registra mínimo y máximo por defecto y wx-api no lo desactiva; si faltaran, se usa la
-/// media para no publicar un conjunto incompleto, que CloudWatch rechazaría.
+/// The SDK records minimum and maximum by default and wx-api does not disable it; if they were
+/// missing, the mean is used so as not to publish an incomplete set, which CloudWatch would
+/// reject.
 fn statistics<T: Measurement>(count: u64, sum: T, min: Option<T>, max: Option<T>) -> Option<Value> {
     if count == 0 {
         return None;
@@ -325,8 +326,8 @@ fn statistics<T: Measurement>(count: u64, sum: T, min: Option<T>, max: Option<T>
     Some(json!({ "Count": count, "Sum": sum, "Min": min, "Max": max }))
 }
 
-/// Unidad de CloudWatch equivalente a la unidad UCUM de OpenTelemetry. Los recuentos
-/// (`{user}`) son `Count`; una unidad sin equivalente se omite (CloudWatch usa `None`).
+/// CloudWatch unit equivalent to the OpenTelemetry UCUM unit. Counts (`{user}`) are `Count`; a
+/// unit with no equivalent is omitted (CloudWatch uses `None`).
 fn cloudwatch_unit(unit: &str) -> Option<&'static str> {
     match unit {
         "s" => Some("Seconds"),
@@ -348,7 +349,7 @@ mod tests {
 
     use super::*;
 
-    /// Proveedor con el exportador EMF escribiendo en memoria y un intervalo que nunca vence.
+    /// Provider with the EMF exporter writing to memory and an interval that never elapses.
     fn provider() -> (SdkMeterProvider, Arc<Mutex<Vec<u8>>>) {
         let written = Arc::new(Mutex::new(Vec::new()));
         let sink = {
@@ -376,7 +377,7 @@ mod tests {
         (provider, written)
     }
 
-    /// Documentos escritos desde la llamada anterior.
+    /// Documents written since the previous call.
     fn flush(provider: &SdkMeterProvider, written: &Mutex<Vec<u8>>) -> Vec<Value> {
         provider.force_flush().unwrap();
         let bytes = std::mem::take(&mut *written.lock().unwrap());
@@ -414,7 +415,7 @@ mod tests {
             directive["Metrics"],
             json!([{ "Name": "users.provisioned", "Unit": "Count" }])
         );
-        // El recurso viaja como campos consultables, nunca como dimensiones.
+        // The resource goes as queryable fields, never as dimensions.
         assert_eq!(document["service.instance.id"], "instancia-1");
         assert_eq!(document["faas.instance"], "2026/11/22/[$LATEST]abc");
         assert!(document.get("telemetry.sdk.language").is_none());
@@ -423,17 +424,17 @@ mod tests {
     #[test]
     fn each_export_carries_only_what_happened_since_the_previous_one() {
         let (provider, written) = provider();
-        let counter = provider.meter("users").u64_counter("hechos").build();
+        let counter = provider.meter("users").u64_counter("events").build();
         counter.add(2, &[]);
-        assert_eq!(flush(&provider, &written)[0]["hechos"], 2);
+        assert_eq!(flush(&provider, &written)[0]["events"], 2);
 
         counter.add(3, &[]);
         let documents = flush(&provider, &written);
-        assert_eq!(documents[0]["hechos"], 3, "temporalidad delta");
+        assert_eq!(documents[0]["events"], 3, "delta temporality");
 
         assert!(
             flush(&provider, &written).is_empty(),
-            "sin mediciones nuevas no se escribe nada"
+            "nothing is written without new measurements"
         );
     }
 
@@ -455,7 +456,7 @@ mod tests {
         assert!((statistics["Sum"].as_f64().unwrap() - 0.75).abs() < 1e-9);
         assert_eq!(statistics["Min"], 0.1);
         assert_eq!(statistics["Max"], 0.4);
-        // Las dimensiones de CloudWatch son siempre texto.
+        // CloudWatch dimensions are always text.
         assert_eq!(document["http.response.status_code"], "200");
         assert_eq!(
             directive(document)["Metrics"][0]["Unit"],
@@ -514,15 +515,15 @@ mod tests {
     #[test]
     fn points_cloudwatch_would_reject_are_dropped_without_losing_the_rest() {
         let (provider, written) = provider();
-        let counter = provider.meter("prueba").u64_counter("hechos").build();
-        counter.add(1, &[KeyValue::new("motivo", "")]);
-        counter.add(1, &[KeyValue::new("motivo", "señal")]);
-        counter.add(5, &[KeyValue::new("motivo", "valido")]);
+        let counter = provider.meter("test").u64_counter("events").build();
+        counter.add(1, &[KeyValue::new("reason", "")]);
+        counter.add(1, &[KeyValue::new("reason", "señal")]);
+        counter.add(5, &[KeyValue::new("reason", "valid")]);
 
         let documents = flush(&provider, &written);
         assert_eq!(documents.len(), 1, "{documents:?}");
-        assert_eq!(documents[0]["motivo"], "valido");
-        assert_eq!(documents[0]["hechos"], 5);
+        assert_eq!(documents[0]["reason"], "valid");
+        assert_eq!(documents[0]["events"], 5);
     }
 
     #[test]

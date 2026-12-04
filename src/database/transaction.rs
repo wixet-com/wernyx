@@ -1,24 +1,24 @@
-//! Transacciones explícitas para adaptadores de persistencia.
+//! Explicit transactions for persistence adapters.
 //!
-//! Usar solo cuando una operación atómica no cabe en una sentencia SQL (ver
-//! [`crate::guides::transactions`]). Los casos de uso nunca reciben la transacción.
+//! Use only when an atomic operation does not fit in a single SQL statement (see
+//! [`crate::guides::transactions`]). Use cases never receive the transaction.
 
 use std::{future::Future, pin::Pin, time::Duration};
 
 use deadpool_postgres::{Pool, Transaction};
 use tokio_postgres::{IsolationLevel, error::SqlState};
 
-/// Futuro devuelto por el cuerpo de una transacción; se construye con `Box::pin(async move { .. })`.
+/// Future returned by a transaction body; build it with `Box::pin(async move { .. })`.
 pub type TransactionFuture<'t, T> = Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send + 't>>;
 
-/// Nivel de aislamiento, siempre explícito: no depende del valor por defecto del servidor.
+/// Isolation level, always explicit: it does not depend on the server default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Isolation {
-    /// Valor recomendado por defecto. No evita carreras de leer → comprobar → escribir:
-    /// usar `UPDATE ... WHERE` condicional o `SELECT ... FOR UPDATE`.
+    /// Recommended default. It does not prevent read → check → write races: use a conditional
+    /// `UPDATE ... WHERE` or `SELECT ... FOR UPDATE`.
     ReadCommitted,
     RepeatableRead,
-    /// Detecta cualquier anomalía de concurrencia; los conflictos se reintentan.
+    /// Detects any concurrency anomaly; conflicts are retried.
     Serializable,
 }
 
@@ -32,46 +32,46 @@ impl From<Isolation> for IsolationLevel {
     }
 }
 
-/// Intentos totales ante fallos de serialización o deadlocks.
+/// Total attempts on serialization failures or deadlocks.
 pub const MAX_TRANSACTION_ATTEMPTS: u32 = 3;
 
-/// Error de [`transaction`].
+/// Error of [`transaction`].
 ///
-/// Con `?` se convierte en `anyhow::Error` sin perder la cadena de causas, así que
-/// [`super::is_unavailable`] y la frontera HTTP siguen reconociendo un PostgreSQL no disponible.
+/// With `?` it converts into `anyhow::Error` without losing the cause chain, so
+/// [`super::is_unavailable`] and the HTTP boundary still recognize an unavailable PostgreSQL.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum TransactionError {
-    /// Los conflictos de serialización o deadlocks persistieron en los
-    /// [`MAX_TRANSACTION_ATTEMPTS`] intentos. Suele indicar contención alta sobre las mismas
-    /// filas; el adaptador puede traducirlo a un resultado del dominio.
-    #[error("conflicto de concurrencia tras {attempts} intentos")]
+    /// Serialization conflicts or deadlocks persisted through all
+    /// [`MAX_TRANSACTION_ATTEMPTS`] attempts. Usually indicates high contention on the same
+    /// rows; the adapter may translate it into a domain result.
+    #[error("concurrency conflict after {attempts} attempts")]
     RetriesExhausted {
         attempts: u32,
         #[source]
         source: anyhow::Error,
     },
-    /// Cualquier otro error: del cuerpo, de la conexión o del `COMMIT`.
+    /// Any other error: from the body, the connection or the `COMMIT`.
     ///
-    /// No es `transparent`: así el error original sigue en la cadena de causas y puede
-    /// buscarse con `downcast_ref` (p. ej. el `PoolError` que [`super::is_unavailable`]
-    /// reconoce o el `tokio_postgres::Error` de una restricción).
-    #[error("la transacción falló")]
+    /// Not `transparent`: this way the original error stays in the cause chain and can be
+    /// found with `downcast_ref` (e.g. the `PoolError` that [`super::is_unavailable`]
+    /// recognizes or the `tokio_postgres::Error` of a constraint).
+    #[error("the transaction failed")]
     Failed(#[source] anyhow::Error),
 }
 
-/// Ejecuta `body` en una transacción con el aislamiento indicado.
+/// Runs `body` in a transaction with the given isolation.
 ///
-/// - `Ok` confirma; `Err` (incluido un `?` intermedio) deshace. Si el futuro se cancela
-///   o hay un pánico, la transacción se deshace antes de reutilizar la conexión.
-/// - Los fallos de serialización (`40001`) y deadlocks (`40P01`), en el cuerpo o en el
-///   `COMMIT`, repiten la transacción completa hasta [`MAX_TRANSACTION_ATTEMPTS`] veces; si
-///   persisten, devuelve [`TransactionError::RetriesExhausted`].
-///   Por eso `body` puede ejecutarse varias veces: dentro solo debe haber SQL, nunca
-///   efectos externos (HTTP, correo, colas).
-/// - `input` llega al cuerpo como `&I`: pasar ahí las referencias a los datos de entrada
-///   (`&NewProduct`, una tupla...). Capturar referencias directamente en el closure no
-///   compila con esta firma.
+/// - `Ok` commits; `Err` (including an intermediate `?`) rolls back. If the future is
+///   cancelled or panics, the transaction is rolled back before the connection is reused.
+/// - Serialization failures (`40001`) and deadlocks (`40P01`), in the body or in the
+///   `COMMIT`, retry the whole transaction up to [`MAX_TRANSACTION_ATTEMPTS`] times; if
+///   they persist, it returns [`TransactionError::RetriesExhausted`].
+///   For this reason `body` may run several times: it must contain only SQL, never
+///   external effects (HTTP, email, queues).
+/// - `input` reaches the body as `&I`: pass the references to the input data there
+///   (`&NewProduct`, a tuple...). Capturing references directly in the closure does not
+///   compile with this signature.
 ///
 /// ```rust,no_run
 /// # use deadpool_postgres::Pool;
@@ -117,13 +117,13 @@ where
         let error = match body(&tx, input).await {
             Ok(value) => match tx.commit().await {
                 Ok(()) => return Ok(value),
-                // Un COMMIT fallido ya cerró la transacción en el servidor.
+                // A failed COMMIT already closed the transaction on the server.
                 Err(error) => anyhow::Error::from(error),
             },
             Err(error) => {
                 if let Err(rollback) = tx.rollback().await {
-                    // Conservar el error original; el de rollback solo se registra.
-                    tracing::warn!(error = %rollback, "No se pudo deshacer la transacción");
+                    // Keep the original error; the rollback error is only logged.
+                    tracing::warn!(error = %rollback, "Unable to roll back the transaction");
                 }
                 error
             }
@@ -133,7 +133,7 @@ where
                 tracing::warn!(
                     sqlstate = state.code(),
                     attempt,
-                    "Conflicto de concurrencia; se repite la transacción"
+                    "Concurrency conflict; retrying the transaction"
                 );
                 tokio::time::sleep(Duration::from_millis(10 * u64::from(attempt))).await;
                 attempt += 1;

@@ -1,5 +1,5 @@
-//! Implementación de `rmcp::ServerHandler`: solo tools, sin recursos, prompts ni peticiones
-//! del servidor al cliente.
+//! Implementation of `rmcp::ServerHandler`: tools only, without resources, prompts or
+//! server-to-client requests.
 
 use axum::http::request::Parts;
 use rmcp::{
@@ -14,7 +14,7 @@ use rmcp::{
 use super::{authorization::McpUser, tools::Registry};
 use crate::auth::AuthenticatedUser;
 
-/// Datos que el servidor anuncia en `initialize` y `server/discover`.
+/// Data the server announces in `initialize` and `server/discover`.
 #[derive(Clone)]
 pub(crate) struct ServerIdentity {
     pub name: String,
@@ -80,18 +80,18 @@ impl<U: AuthenticatedUser> ServerHandler for Handler<U> {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        // Lo inserta la autorización; si faltara, ninguna tool se ejecuta sin usuario.
+        // Inserted by the authorization; if missing, no tool runs without a user.
         let user = context
             .extensions
             .get::<Parts>()
             .and_then(|parts| parts.extensions.get::<McpUser<U>>())
             .map(|user| user.0.clone())
-            .ok_or_else(|| ErrorData::internal_error("Petición sin usuario autorizado", None))?;
+            .ok_or_else(|| ErrorData::internal_error("Request without an authorized user", None))?;
         let arguments = request.arguments.unwrap_or_default();
         match self.registry.call(&request.name, user, arguments).await {
             Some(result) => Ok(result.into()),
-            // Error de protocolo: el nombre no corresponde a ninguna tool anunciada.
-            None => Err(ErrorData::invalid_params("Tool desconocida", None)),
+            // Protocol error: the name does not match any announced tool.
+            None => Err(ErrorData::invalid_params("Unknown tool", None)),
         }
     }
 }

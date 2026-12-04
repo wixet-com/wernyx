@@ -1,37 +1,37 @@
-# Atomicidad y transacciones
+# Atomicity and transactions
 
-Una operación de un caso de uso que deba aplicarse entera o no aplicarse es **un único método del repositorio**. El caso de uso no abre, recibe ni confirma transacciones; la atomicidad es responsabilidad del adaptador de persistencia.
+A use case operation that must be applied in full or not at all is **a single repository method**. The use case does not open, receive or commit transactions; atomicity is the responsibility of the persistence adapter.
 
-## Orden de decisión
+## Decision order
 
-Elegir la primera opción que resuelva la operación:
+Choose the first option that solves the operation:
 
-1. **Una sola sentencia SQL.** Es atómica por sí misma y Cornucopia la valida contra el esquema:
-   - Varias escrituras en CTE: `WITH a AS (DELETE ...) DELETE ...`, `WITH p AS (INSERT ... RETURNING id) INSERT ... SELECT`.
-   - Inserciones de varias filas con arrays: `INSERT ... SELECT * FROM unnest(:names::text[])`.
-   - Reglas que dependen del estado actual como condición: `UPDATE stock SET qty = qty - :n WHERE id = :id AND qty >= :n RETURNING qty`.
-2. **Una transacción explícita en el adaptador** con [`database::transaction`](crate::database::transaction), cuando la operación necesita varias sentencias que no pueden expresarse en una: por ejemplo, el adaptador recorre filas y elige entre consultas distintas según lo leído.
-3. **Si el caso de uso necesita decidir con lógica de negocio entre escrituras**, detenerse y acordar el diseño. No pasar la transacción a la capa de aplicación ni crear un puerto transaccional ad hoc.
+1. **A single SQL statement.** It is atomic by itself and Cornucopia validates it against the schema:
+   - Several writes in CTEs: `WITH a AS (DELETE ...) DELETE ...`, `WITH p AS (INSERT ... RETURNING id) INSERT ... SELECT`.
+   - Multi-row inserts with arrays: `INSERT ... SELECT * FROM unnest(:names::text[])`.
+   - Rules that depend on the current state as a condition: `UPDATE stock SET qty = qty - :n WHERE id = :id AND qty >= :n RETURNING qty`.
+2. **An explicit transaction in the adapter** with [`database::transaction`](crate::database::transaction), when the operation needs several statements that cannot be expressed as one: for example, the adapter iterates over rows and chooses between different queries depending on what it read.
+3. **If the use case needs to decide with business logic between writes**, stop and agree on the design. Do not pass the transaction to the application layer or create an ad hoc transactional port.
 
-Las CTE modificadoras comparten instantánea: un sub-`DELETE` no ve las filas que inserta otro CTE de la misma sentencia. Las FK con `ON DELETE RESTRICT`/`NO ACTION` se comprueban al final de la sentencia completa, así que borrar hijos y padre en una CTE es válido. Probar estas suposiciones contra PostgreSQL, no darlas por hechas.
+Data-modifying CTEs share a snapshot: a sub-`DELETE` does not see the rows inserted by another CTE in the same statement. FKs with `ON DELETE RESTRICT`/`NO ACTION` are checked at the end of the whole statement, so deleting children and parent in a CTE is valid. Test these assumptions against PostgreSQL; do not take them for granted.
 
-## Resultados tipados
+## Typed outcomes
 
-Cuando una condición SQL puede no cumplirse por motivos de negocio, el repositorio devuelve un enum del dominio en lugar de un error genérico:
+When an SQL condition may not hold for business reasons, the repository returns a domain enum instead of a generic error:
 
 ```rust,ignore
 pub enum ReserveOutcome { Reserved { remaining: u32 }, InsufficientStock }
 ```
 
-El caso de uso interpreta el resultado y decide la respuesta. Las violaciones esperables de restricciones (por ejemplo, unicidad `23505`) se traducen en el adaptador a resultados de este tipo; el resto de errores de PostgreSQL siguen siendo internos.
+The use case interprets the outcome and decides the response. Expected constraint violations (for example, uniqueness `23505`) are translated in the adapter into outcomes of this kind; other PostgreSQL errors remain internal.
 
-## Concurrencia
+## Concurrency
 
-Una transacción no evita por sí sola las carreras de *leer → comprobar → escribir*. Con `ReadCommitted`, dos peticiones pueden leer el mismo stock y vender dos veces la misma unidad. Opciones, de preferida a menos preferida:
+A transaction alone does not prevent *read → check → write* races. With `ReadCommitted`, two requests can read the same stock and sell the same unit twice. Options, from most to least preferred:
 
-- `UPDATE` condicional que compruebe y escriba en la misma sentencia.
-- `SELECT ... FOR UPDATE` dentro de la transacción antes de comprobar.
-- `Isolation::Serializable`: PostgreSQL detecta la anomalía y el helper repite la transacción.
+- A conditional `UPDATE` that checks and writes in the same statement.
+- `SELECT ... FOR UPDATE` inside the transaction before checking.
+- `Isolation::Serializable`: PostgreSQL detects the anomaly and the helper retries the transaction.
 
 ## `database::transaction`
 
@@ -53,34 +53,34 @@ async fn create_with_tags(&self, owner: Uuid, item: &NewItem) -> anyhow::Result<
 }
 ```
 
-`transaction` devuelve [`TransactionError`](crate::database::TransactionError): `RetriesExhausted { attempts, source }` si los conflictos de concurrencia persistieron en todos los intentos, o `Failed(error)` con cualquier otro error. Con `?` se convierte en `anyhow::Error` sin perder la cadena de causas, así que [`violated_constraint`](crate::database::violated_constraint), [`is_unavailable`](crate::database::is_unavailable) y el `503` de la frontera siguen funcionando. Un adaptador que quiera tratar la contención como resultado del dominio (por ejemplo, «inténtalo más tarde» con `Conflict`) hace `match` sobre `RetriesExhausted`; el resto, `?`.
+`transaction` returns [`TransactionError`](crate::database::TransactionError): `RetriesExhausted { attempts, source }` if concurrency conflicts persisted in every attempt, or `Failed(error)` with any other error. With `?` it converts into `anyhow::Error` without losing the cause chain, so [`violated_constraint`](crate::database::violated_constraint), [`is_unavailable`](crate::database::is_unavailable) and the boundary's `503` keep working. An adapter that wants to treat contention as a domain outcome (for example, "try again later" with `Conflict`) does a `match` on `RetriesExhausted`; everything else, `?`.
 
-Contrato:
+Contract:
 
-| Situación | Comportamiento |
+| Situation | Behaviour |
 |---|---|
-| El cuerpo devuelve `Ok` | `COMMIT` |
-| El cuerpo devuelve `Err`, incluido un `?` intermedio | `ROLLBACK` explícito y se devuelve el error original |
-| Pánico o cancelación del futuro (por ejemplo, por el límite de tiempo de la petición) | La transacción se deshace antes de que la conexión vuelva a usarse |
-| Fallo de serialización `40001` o deadlock `40P01`, en el cuerpo o en el `COMMIT` | Repite la transacción completa, hasta `MAX_TRANSACTION_ATTEMPTS` (3) intentos, con una espera breve; cada reintento se registra como `WARN`. Si el último falla: `TransactionError::RetriesExhausted` |
-| Cualquier otro error | Sin reintento: `TransactionError::Failed` |
+| The body returns `Ok` | `COMMIT` |
+| The body returns `Err`, including an intermediate `?` | Explicit `ROLLBACK` and the original error is returned |
+| Panic or cancellation of the future (for example, due to the request timeout) | The transaction is rolled back before the connection is reused |
+| Serialization failure `40001` or deadlock `40P01`, in the body or in the `COMMIT` | Retries the whole transaction, up to `MAX_TRANSACTION_ATTEMPTS` (3) attempts, with a short wait; each retry is logged as `WARN`. If the last one fails: `TransactionError::RetriesExhausted` |
+| Any other error | No retry: `TransactionError::Failed` |
 
-Reglas de uso:
+Usage rules:
 
-- **El cuerpo puede ejecutarse varias veces.** Dentro solo va SQL: nunca llamadas HTTP, correos, colas ni otros efectos externos.
-- **Pasar los datos por `input`.** El cuerpo recibe `&I`; usar una referencia o una tupla de referencias (`&(owner, item)`). Capturar referencias directamente en el closure no compila con esta firma, y clonar en cada intento no es necesario.
-- **Fijar siempre el aislamiento.** `ReadCommitted` salvo que la operación necesite otro; documentar el motivo cuando se use `Serializable`.
-- Todas las sentencias usan `tx`, nunca otro cliente del pool: una segunda conexión queda fuera de la transacción.
-- Mantener la transacción corta: sin esperas ni trabajo de CPU largo con la transacción abierta.
+- **The body may run several times.** Only SQL goes inside: never HTTP calls, emails, queues or other external effects.
+- **Pass data through `input`.** The body receives `&I`; use a reference or a tuple of references (`&(owner, item)`). Capturing references directly in the closure does not compile with this signature, and cloning on each attempt is not necessary.
+- **Always set the isolation level.** `ReadCommitted` unless the operation needs another; document the reason when `Serializable` is used.
+- Every statement uses `tx`, never another client from the pool: a second connection is outside the transaction.
+- Keep the transaction short: no waits or long CPU work with the transaction open.
 
-## Lo que no se hace
+## What not to do
 
-- Pasar `Transaction`, `Client` o `Pool` a `domain/` o `application/`.
-- Hacer varios `pool.get()` en una operación que deba ser atómica.
-- Abrir una transacción que abarque repositorios de varios módulos, o escribir desde un módulo en tablas de otro. Cada módulo escribe solo sus tablas; una operación que cruza módulos se compone con pasos atómicos de cada uno, idempotentes para poder repetirla si falla a medias (ver «Entre módulos» en `guides::application_structure`).
-- Comprobar una regla en Rust entre dos llamadas al repositorio y escribir después.
+- Pass `Transaction`, `Client` or `Pool` to `domain/` or `application/`.
+- Call `pool.get()` several times in an operation that must be atomic.
+- Open a transaction that spans repositories of several modules, or write from one module into another's tables. Each module writes only its own tables; an operation that crosses modules is composed of atomic steps from each one, idempotent so it can be repeated if it fails halfway (see "Between modules" in `guides::application_structure`).
+- Check a rule in Rust between two repository calls and write afterwards.
 
-## Pruebas
+## Testing
 
-- Casos de uso: repositorios falsos que devuelvan cada resultado tipado.
-- Adaptador, contra PostgreSQL en un esquema aislado: provocar un fallo en la última escritura (por ejemplo, con un trigger temporal que lance una excepción) y comprobar que no queda ninguna escritura anterior. Una prueba que solo cubre el camino feliz no demuestra atomicidad.
+- Use cases: fake repositories that return each typed outcome.
+- Adapter, against PostgreSQL in an isolated schema: cause a failure in the last write (for example, with a temporary trigger that raises an exception) and check that no earlier write remains. A test that only covers the happy path does not prove atomicity.

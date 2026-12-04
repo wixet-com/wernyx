@@ -1,4 +1,4 @@
-//! `MCP_RESOURCE_URL`: identidad del servidor MCP como recurso protegido OAuth.
+//! `MCP_RESOURCE_URL`: identity of the MCP server as an OAuth protected resource.
 
 use std::net::IpAddr;
 
@@ -7,22 +7,22 @@ use url::Url;
 
 use crate::{configuration::required, error::ConfigError};
 
-/// Ruta del servidor MCP.
+/// MCP server path.
 pub(crate) const PATH: &str = "/mcp";
-/// Metadatos del recurso protegido (RFC 9728). Se sirven con el sufijo de [`PATH`] y en la
-/// raíz, que los clientes prueban en ese orden.
+/// Protected resource metadata (RFC 9728). Served with the [`PATH`] suffix and at the root,
+/// which clients try in that order.
 pub(crate) const METADATA_PATH: &str = "/.well-known/oauth-protected-resource";
 
-/// Configuración validada al arrancar, antes de acceder a la red.
+/// Configuration validated at startup, before accessing the network.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct McpConfig {
-    /// URL canónica: `aud` exigido a los tokens y `resource` de los metadatos.
+    /// Canonical URL: `aud` required in tokens and `resource` of the metadata.
     pub resource: String,
-    /// `https` o `http`, para normalizar el puerto por defecto de `Host`.
+    /// `https` or `http`, to normalize the default port of `Host`.
     scheme: String,
-    /// Autoridad (`host[:puerto]`) en minúsculas y sin puerto por defecto.
+    /// Authority (`host[:port]`) in lowercase and without the default port.
     authority: String,
-    /// URL de los metadatos que se anuncia en `WWW-Authenticate`.
+    /// Metadata URL announced in `WWW-Authenticate`.
     pub metadata_url: String,
 }
 
@@ -31,16 +31,16 @@ impl McpConfig {
         Self::new(&required("MCP_RESOURCE_URL")?)
     }
 
-    /// Exige la forma canónica exacta: el cliente copia `resource` de los metadatos al
-    /// pedir el token, y el emisor lo devuelve en `aud`. Cualquier variante (mayúsculas,
-    /// barra final, puerto por defecto) haría fallar la comparación de audiencia.
+    /// Requires the exact canonical form: the client copies `resource` from the metadata when
+    /// requesting the token, and the issuer returns it in `aud`. Any variant (uppercase, trailing
+    /// slash, default port) would make the audience comparison fail.
     pub fn new(resource: &str) -> Result<Self, ConfigError> {
         let invalid = || {
             ConfigError::of(
                 "MCP_RESOURCE_URL",
-                "MCP_RESOURCE_URL debe ser la URL canónica del servidor MCP, \
-                 https://<host>[:puerto]/mcp (http solo en loopback), en minúsculas, sin \
-                 puerto por defecto, barra final, consulta ni fragmento",
+                "MCP_RESOURCE_URL must be the canonical URL of the MCP server, \
+                 https://<host>[:port]/mcp (http only on loopback), lowercase, without \
+                 default port, trailing slash, query or fragment",
             )
         };
         if resource.len() > 2048 {
@@ -75,8 +75,8 @@ impl McpConfig {
         })
     }
 
-    /// Si la petición va dirigida a la autoridad del recurso (`:authority` en HTTP/2,
-    /// `Host` en HTTP/1.1). Rechazar otras protege frente a DNS rebinding.
+    /// Whether the request is addressed to the resource authority (`:authority` in HTTP/2, `Host`
+    /// in HTTP/1.1). Rejecting others protects against DNS rebinding.
     pub fn host_matches(&self, parts: &Parts) -> bool {
         let received = match parts.uri.authority() {
             Some(authority) => authority.as_str(),
@@ -152,7 +152,7 @@ mod tests {
             assert_eq!(error.setting(), Some("MCP_RESOURCE_URL"), "{invalid}");
             assert!(
                 invalid.is_empty() || !error.to_string().contains(invalid),
-                "no repetir el valor recibido"
+                "do not repeat the received value"
             );
         }
     }

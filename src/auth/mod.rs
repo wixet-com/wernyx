@@ -14,27 +14,27 @@ pub mod providers;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 
-/// Longitud máxima de un token Bearer aceptado por [`bearer_token`].
+/// Maximum length of a Bearer token accepted by [`bearer_token`].
 pub const MAX_BEARER_TOKEN_BYTES: usize = 16 * 1024;
 const MAX_ISSUER_BYTES: usize = 2048;
 const MAX_SUBJECT_BYTES: usize = 512;
 
-/// Identidad externa verificada por un [`AuthenticationProvider`].
+/// Verified external identity from an [`AuthenticationProvider`].
 ///
-/// Solo se construye con [`AuthIdentity::new`], que valida issuer y subject; así todos los
-/// providers, incluidos los de la aplicación, aplican las mismas reglas.
+/// Only built with [`AuthIdentity::new`], which validates issuer and subject; this way all
+/// providers, including the application's, apply the same rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct AuthIdentity {
     pub issuer: String,
     pub subject: String,
-    /// Perfil opcional para aprovisionar una cuenta nueva; no forma parte del enlace.
+    /// Optional profile to provision a new account; it is not part of the link.
     pub profile: Option<AuthProfile>,
 }
 
 impl AuthIdentity {
-    /// Valida issuer (no vacío, hasta 2048 bytes) y subject (no vacío, hasta 512 bytes),
-    /// ambos sin caracteres de control. No normaliza: el enlace usa los valores exactos.
+    /// Validates issuer (non-empty, up to 2048 bytes) and subject (non-empty, up to 512 bytes),
+    /// both without control characters. It does not normalize: the link uses the exact values.
     pub fn new(
         issuer: impl Into<String>,
         subject: impl Into<String>,
@@ -55,10 +55,10 @@ impl AuthIdentity {
     }
 }
 
-/// Nombre y email normalizados que aporta el emisor para aprovisionar una cuenta.
+/// Normalized name and email supplied by the issuer to provision an account.
 ///
-/// Solo se construye con [`AuthProfile::new`] o [`AuthProfile::from_claims`], que recortan
-/// espacios exteriores y validan longitud, caracteres y formato del email.
+/// Only built with [`AuthProfile::new`] or [`AuthProfile::from_claims`], which trim outer
+/// whitespace and validate length, characters and email format.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct AuthProfile {
@@ -67,13 +67,13 @@ pub struct AuthProfile {
 }
 
 impl AuthProfile {
-    /// Normaliza y valida un perfil completo.
+    /// Normalizes and validates a complete profile.
     pub fn new(name: impl Into<String>, email: impl Into<String>) -> Result<Self, InvalidIdentity> {
         Self::from_claims(Some(name.into()), Some(email.into()))?.ok_or(InvalidIdentity(()))
     }
 
-    /// Perfil desde claims opcionales: `None` si falta alguno (una identidad ya vinculada no
-    /// los necesita) y error si están presentes pero no son válidos.
+    /// Profile from optional claims: `None` if any is missing (an already linked identity does
+    /// not need them) and an error if they are present but invalid.
     pub fn from_claims(
         name: Option<String>,
         email: Option<String>,
@@ -81,7 +81,7 @@ impl AuthProfile {
         let (Some(name), Some(email)) = (name, email) else {
             return Ok(None);
         };
-        // Ejecutar exactamente los normalizadores y validadores declarados en el DTO.
+        // Run exactly the normalizers and validators declared in the DTO.
         let claims = ProfileClaims::deserialize(serde::de::value::MapDeserializer::<
             _,
             serde::de::value::Error,
@@ -107,28 +107,27 @@ struct ProfileClaims {
     email: String,
 }
 
-/// Identidad o perfil rechazados por [`AuthIdentity::new`] o [`AuthProfile::from_claims`].
+/// Identity or profile rejected by [`AuthIdentity::new`] or [`AuthProfile::from_claims`].
 ///
-/// No incluye el valor recibido. Un provider lo traduce a [`ApiError::Unauthorized`].
+/// It does not include the received value. A provider translates it to [`ApiError::Unauthorized`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidIdentity(());
 
 impl std::fmt::Display for InvalidIdentity {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("identidad externa no válida")
+        f.write_str("invalid external identity")
     }
 }
 
 impl std::error::Error for InvalidIdentity {}
 
-/// Token de `Authorization: Bearer <token>`, con el parseo estricto de los providers incluidos.
+/// `Authorization: Bearer <token>` token, with the strict parsing of the bundled providers.
 ///
-/// - Sin cabecera: `Ok(None)` (petición anónima).
-/// - Varias cabeceras, otro esquema, token vacío, con espacios o de más de
-///   [`MAX_BEARER_TOKEN_BYTES`]: [`ApiError::Unauthorized`]. El esquema no distingue
-///   mayúsculas.
+/// - No header: `Ok(None)` (anonymous request).
+/// - Several headers, another scheme, an empty token, one with whitespace or one longer than
+///   [`MAX_BEARER_TOKEN_BYTES`]: [`ApiError::Unauthorized`]. The scheme is case-insensitive.
 ///
-/// No verifica el token: eso corresponde al provider.
+/// It does not verify the token: that is the provider's job.
 pub fn bearer_token(parts: &Parts) -> Result<Option<&str>, ApiError> {
     let mut headers = parts.headers.get_all(AUTHORIZATION).iter();
     let Some(value) = headers.next() else {
@@ -156,12 +155,12 @@ pub trait AuthenticatedUser: Clone + Send + Sync + 'static {
     fn email(&self) -> &str;
 }
 
-/// Obtiene la identidad verificada de una petición.
+/// Gets the verified identity of a request.
 ///
-/// `Ok(None)` solo si no hay credencial; una credencial inválida es
-/// [`ApiError::Unauthorized`] y un fallo de una dependencia,
-/// [`ApiError::AuthenticationUnavailable`]. Los incluidos están en [`providers`]; para uno
-/// propio, ver «Provider propio» en [`guides::authentication`](crate::guides::authentication).
+/// `Ok(None)` only if there is no credential; an invalid credential is
+/// [`ApiError::Unauthorized`] and a dependency failure is
+/// [`ApiError::AuthenticationUnavailable`]. The bundled ones are in [`providers`]; for your
+/// own, see «Custom provider» in [`guides::authentication`](crate::guides::authentication).
 pub trait AuthenticationProvider: Send + Sync + 'static {
     fn authenticate(
         &self,
@@ -207,12 +206,12 @@ where
     }
 }
 
-/// Provider y resolver de la aplicación, construido una vez al arrancar con
+/// Application provider and resolver, built once at startup with
 /// [`Resources::auth_service`](crate::Resources::auth_service).
 ///
-/// Va en el estado de los routers que usan [`CurrentUser`] u [`OptionalUser`]: el estado debe
-/// implementar `FromRef` hacia `AuthService<U>`. Si falta, el handler no compila. Clonarlo
-/// solo copia dos punteros.
+/// It goes in the state of the routers that use [`CurrentUser`] or [`OptionalUser`]: the state must
+/// implement `FromRef` to `AuthService<U>`. If it is missing, the handler does not compile.
+/// Cloning it only copies two pointers.
 pub struct AuthService<U: AuthenticatedUser> {
     provider: Arc<dyn ProviderAdapter>,
     resolver: Arc<dyn ResolverAdapter<U>>,
@@ -284,10 +283,10 @@ where
     Ok(resolved)
 }
 
-/// Exige un usuario local hidratado: `401` sin identidad, `403` sin vínculo local.
+/// Requires a hydrated local user: `401` without identity, `403` without a local link.
 ///
-/// El estado del router debe aportar el [`AuthService<U>`] (`AuthService<U>: FromRef<S>`); si
-/// no, el handler no compila (ver [`guides::components`](crate::guides::components)):
+/// The router state must provide the [`AuthService<U>`] (`AuthService<U>: FromRef<S>`); if
+/// not, the handler does not compile (see [`guides::components`](crate::guides::components)):
 ///
 /// ```compile_fail,E0308
 /// use axum::{Router, routing::get};
@@ -299,11 +298,11 @@ where
 /// # }
 /// async fn me(CurrentUser(_user): CurrentUser<User>) {}
 ///
-/// // Sin AuthService<User> en el estado: no compila.
+/// // Without AuthService<User> in the state: does not compile.
 /// let router: Router = Router::new().route("/me", get(me));
 /// ```
 ///
-/// Con el servicio en el estado, compila:
+/// With the service in the state, it compiles:
 ///
 /// ```
 /// use axum::{Router, routing::get};
@@ -336,8 +335,8 @@ where
     }
 }
 
-/// Usuario local si hay identidad: `None` solo sin credencial. Como [`CurrentUser`], exige
-/// `AuthService<U>: FromRef<S>` al compilar.
+/// Local user if there is an identity: `None` only without a credential. Like [`CurrentUser`],
+/// it requires `AuthService<U>: FromRef<S>` at compile time.
 impl<S, U> FromRequestParts<S> for OptionalUser<U>
 where
     S: Send + Sync,
@@ -681,7 +680,7 @@ mod tests {
         let identity = AuthIdentity::new("https://issuer", "' OR TRUE --", None).unwrap();
         assert_eq!(
             identity.subject, "' OR TRUE --",
-            "el subject se conserva exacto"
+            "the subject is kept exactly"
         );
         for (issuer, subject) in [
             ("", "sub"),
@@ -692,7 +691,7 @@ mod tests {
             (&"i".repeat(2049), "sub"),
         ] {
             let error = AuthIdentity::new(issuer, subject, None).unwrap_err();
-            assert_eq!(error.to_string(), "identidad externa no válida");
+            assert_eq!(error.to_string(), "invalid external identity");
         }
         assert!(AuthIdentity::new("https://issuer", "s".repeat(512), None).is_ok());
     }

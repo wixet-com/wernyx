@@ -1,183 +1,184 @@
-# Configuración y arranque
+# Configuration and startup
 
 ## Features
 
-Las features predeterminadas están vacías. Cada aplicación declara las que necesita o las reenvía desde sus propias features. Las features solo **añaden** capacidades: ninguna quita código ni cambia el comportamiento de otra, así que activarlas todas es seguro.
+The default features are empty. Each application declares the ones it needs or forwards them from its own features. Features only **add** capabilities: none removes code or changes the behaviour of another, so enabling all of them is safe.
 
-| Feature | Comportamiento |
+| Feature | Behaviour |
 |---|---|
-| `auth-jwt` | Verificador JWT/JWKS genérico (`AUTH_PROVIDER=jwt`): EdDSA, RS256 o ES256, uno solo y fijado por configuración |
-| `auth-better-auth-jwt` | Preset de Better Auth (`AUTH_PROVIDER=better-auth-jwt`, EdDSA/Ed25519). Incluye `auth-jwt` |
-| `auth-cognito` | Preset de Amazon Cognito (`AUTH_PROVIDER=cognito`, RS256). Incluye `auth-jwt` |
-| `runtime-lambda` | Añade el runtime de AWS Lambda. El servidor HTTP sigue compilado; cuál se usa se decide al arrancar (ver [Runtime](#runtime)) |
-| `otel` | SDK de OpenTelemetry y exportadores de métricas OTLP/HTTP o CloudWatch EMF (`OTEL_METRICS_EXPORTER`); ver [`guides::metrics`](crate::guides::metrics) y [`guides::metrics_export`](crate::guides::metrics_export). En Lambda exporta además al terminar cada invocación |
-| `mcp` | Servidor MCP en `/mcp` con autorización OAuth (`.mcp()`, `MCP_RESOURCE_URL`); ver [`guides::mcp`](crate::guides::mcp). Necesita un verificador JWT compilado para servir peticiones, pero no lo activa |
-| `test-util` | Utilidades para pruebas de la aplicación ([`metrics::testing`](crate::metrics::testing) y, con `mcp`, [`mcp::testing`](crate::mcp::testing)). Solo en `[dev-dependencies]` |
+| `auth-jwt` | Generic JWT/JWKS verifier (`AUTH_PROVIDER=jwt`): EdDSA, RS256 or ES256, a single one fixed by configuration |
+| `auth-better-auth-jwt` | Better Auth preset (`AUTH_PROVIDER=better-auth-jwt`, EdDSA/Ed25519). Includes `auth-jwt` |
+| `auth-cognito` | Amazon Cognito preset (`AUTH_PROVIDER=cognito`, RS256). Includes `auth-jwt` |
+| `runtime-lambda` | Adds the AWS Lambda runtime. The HTTP server is still compiled; which one is used is decided at startup (see [Runtime](#runtime)) |
+| `otel` | OpenTelemetry SDK: OTLP/HTTP or CloudWatch EMF metric exporters (`OTEL_METRICS_EXPORTER`) and, with `OTEL_TRACES_EXPORTER=otlp`, OTLP/HTTP trace exporters; see [`guides::metrics`](crate::guides::metrics), [`guides::metrics_export`](crate::guides::metrics_export) and [`guides::traces`](crate::guides::traces). In Lambda it also exports at the end of each invocation |
+| `mcp` | MCP server at `/mcp` with OAuth authorization (`.mcp()`, `MCP_RESOURCE_URL`); see [`guides::mcp`](crate::guides::mcp). Needs a compiled JWT verifier to serve requests, but does not enable one |
+| `test-util` | Utilities for application tests ([`metrics::testing`](crate::metrics::testing) and, with `mcp`, [`mcp::testing`](crate::mcp::testing)). Only in `[dev-dependencies]` |
 
-El provider se selecciona con `AUTH_PROVIDER`. Debe existir, ser válido y estar compilado; no hay fallback. Compilar varios providers no hace que se prueben alternativamente.
+The provider is selected with `AUTH_PROVIDER`. It must be present, valid and compiled; there is no fallback. Compiling several providers does not make them be tried in turn.
 
 ## Runtime
 
-`run` sirve HTTP o atiende invocaciones de Lambda. Se decide en cada arranque, no al compilar:
+`run` serves HTTP or handles Lambda invocations. This is decided on each startup, not at compile time:
 
-| Entorno | Runtime |
+| Environment | Runtime |
 |---|---|
-| `WX_RUNTIME=http` | Servidor HTTP, aunque exista `AWS_LAMBDA_RUNTIME_API` |
-| `WX_RUNTIME=lambda` | Lambda; sin `runtime-lambda` compilado, el arranque falla |
-| `WX_RUNTIME` sin definir y `AWS_LAMBDA_RUNTIME_API` presente | Lambda; sin `runtime-lambda` compilado, el arranque falla |
-| `WX_RUNTIME` sin definir y sin `AWS_LAMBDA_RUNTIME_API` | Servidor HTTP |
+| `WX_RUNTIME=http` | HTTP server, even if `AWS_LAMBDA_RUNTIME_API` is present |
+| `WX_RUNTIME=lambda` | Lambda; without `runtime-lambda` compiled, startup fails |
+| `WX_RUNTIME` unset and `AWS_LAMBDA_RUNTIME_API` present | Lambda; without `runtime-lambda` compiled, startup fails |
+| `WX_RUNTIME` unset and no `AWS_LAMBDA_RUNTIME_API` | HTTP server |
 
-Lambda define `AWS_LAMBDA_RUNTIME_API` en todas las funciones, y emuladores como `cargo lambda watch` también: en los despliegues normales no hay que configurar nada. Cualquier otro valor de `WX_RUNTIME` impide el arranque, y elegir Lambda en un binario sin ese runtime nunca cae a HTTP en silencio. El arranque registra el runtime elegido (`runtime` en el evento «Runtime seleccionado»).
+Lambda sets `AWS_LAMBDA_RUNTIME_API` in every function, and so do emulators such as `cargo lambda watch`: in normal deployments there is nothing to configure. Any other value of `WX_RUNTIME` prevents startup, and choosing Lambda in a binary without that runtime never silently falls back to HTTP. Startup logs the selected runtime (`runtime` in the «Runtime selected» event).
 
-`WX_RUNTIME=http` sirve para [Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter), que ejecuta un servidor HTTP dentro de Lambda con `AWS_LAMBDA_RUNTIME_API` presente.
+`WX_RUNTIME=http` is for [Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter), which runs an HTTP server inside Lambda with `AWS_LAMBDA_RUNTIME_API` present.
 
-Lo que cambia según el runtime elegido:
+What changes depending on the selected runtime:
 
 | | HTTP | Lambda |
 |---|---|---|
-| `PORT`, `SHUTDOWN_TIMEOUT_SECONDS` | Se validan y se usan | Se ignoran |
-| Métricas de estado (peticiones en curso, pool) | Sí | No; ver [`guides::metrics`](crate::guides::metrics) |
-| Atributos `cloud.*` y `faas.*` en las métricas | No | Sí |
-| Exportación de métricas | Periódica y al parar | Además, al terminar cada invocación |
+| `PORT`, `SHUTDOWN_TIMEOUT_SECONDS` | Validated and used | Ignored |
+| State metrics (in-flight requests, pool) | Yes | No; see [`guides::metrics`](crate::guides::metrics) |
+| `cloud.*` and `faas.*` attributes on metrics | No | Yes |
+| Metric export | Periodic and on shutdown | Also at the end of each invocation |
 
-Un binario con `runtime-lambda` funciona en ambos sitios. Tener los dos runtimes no cuesta nada por petición: se elige una vez al arrancar. El servidor HTTP añade unos 360 KB a un binario de Lambda, pero nunca se ejecuta y no consume memoria ni arranque apreciables; para contenedores puede omitirse la feature.
+A binary with `runtime-lambda` works in both places. Having both runtimes costs nothing per request: the choice is made once at startup. The HTTP server adds about 360 KB to a Lambda binary, but it never runs and uses no noticeable memory or startup time; for containers the feature can be omitted.
 
-## Variables comunes
+## Common variables
 
-| Variable | Contrato |
+| Variable | Contract |
 |---|---|
-| `DATABASE_URL` | Obligatoria si el `main` declara `.database()`; URL `postgres://` o `postgresql://` de la base propia de la aplicación |
-| `DATABASE_POOL_MAX_SIZE` | Con `.database()`: conexiones máximas del pool, rango 1–500. Por defecto 20 con HTTP y 2 con Lambda (una invocación a la vez por instancia) |
-| `DATABASE_POOL_TIMEOUT_SECONDS` | Con `.database()`: espera máxima por una conexión libre, 5 por defecto, rango 1–60. Agotada, la operación falla con un error interno en lugar de esperar al límite de la petición |
-| `CURSOR_HMAC_KEY` | Obligatoria si declara `.cursors()`; 32 bytes aleatorios codificados en Base64 estándar, persistentes y sin valor por defecto |
-| `AUTH_PROVIDER` | Obligatoria si declara `.auth()`: `better-auth-jwt`, `cognito` o `jwt` |
-| `MCP_RESOURCE_URL` | Obligatoria si declara `.mcp()`: URL pública exacta y canónica de `/mcp`, distinta de `AUTH_AUDIENCE`; ver [`guides::mcp`](crate::guides::mcp) |
-| `WX_RUNTIME` | Opcional: `http` o `lambda`. Sin definir, se detecta; ver [Runtime](#runtime) |
-| `PORT` | Solo HTTP: 3000 por defecto, entero 1–65535; inválido impide el arranque. Lambda lo ignora |
-| `LOG_FORMAT` | `json` (por defecto) o `text`; cualquier otro valor impide el arranque |
-| `RUST_LOG` | Directivas de `tracing` (`info` por defecto, p. ej. `info,wx_api=debug`); inválidas impiden el arranque |
-| `REQUEST_TIMEOUT_SECONDS` | 30 por defecto, rango 1–900; también se aplica en Lambda |
-| `SHUTDOWN_TIMEOUT_SECONDS` | Solo HTTP: 30 por defecto, rango 1–300. Lambda lo ignora |
-| `CORS_ALLOWED_ORIGINS` | Orígenes de navegador permitidos, separados por comas. Sin definir: sin cabeceras CORS. Ver [CORS](#cors) |
-| `OTEL_*` | Solo con la feature `otel`; ver [`guides::metrics`](crate::guides::metrics) |
+| `DATABASE_URL` | Required if `main` declares `.database()`; `postgres://` or `postgresql://` URL of the application's own database |
+| `DATABASE_POOL_MAX_SIZE` | With `.database()`: maximum pool connections, range 1–500. Defaults to 20 with HTTP and 2 with Lambda (one invocation at a time per instance) |
+| `DATABASE_POOL_TIMEOUT_SECONDS` | With `.database()`: maximum wait for a free connection, 5 by default, range 1–60. When exhausted, the operation fails with an internal error instead of waiting until the request limit |
+| `CURSOR_HMAC_KEY` | Required if it declares `.cursors()`; 32 random bytes encoded in standard Base64, persistent and with no default value |
+| `AUTH_PROVIDER` | Required if it declares `.auth()`: `better-auth-jwt`, `cognito` or `jwt` |
+| `MCP_RESOURCE_URL` | Required if it declares `.mcp()`: exact, canonical public URL of `/mcp`, different from `AUTH_AUDIENCE`; see [`guides::mcp`](crate::guides::mcp) |
+| `WX_RUNTIME` | Optional: `http` or `lambda`. If unset, it is detected; see [Runtime](#runtime) |
+| `PORT` | HTTP only: 3000 by default, integer 1–65535; an invalid value prevents startup. Lambda ignores it |
+| `LOG_FORMAT` | `json` (default) or `text`; any other value prevents startup |
+| `RUST_LOG` | `tracing` directives (`info` by default, e.g. `info,wx_api=debug`); invalid ones prevent startup |
+| `REQUEST_TIMEOUT_SECONDS` | 30 by default, range 1–900; also applies in Lambda |
+| `SHUTDOWN_TIMEOUT_SECONDS` | HTTP only: 30 by default, range 1–300. Lambda ignores it |
+| `CORS_ALLOWED_ORIGINS` | Allowed browser origins, comma-separated. If unset: no CORS headers. See [CORS](#cors) |
+| `OTEL_*` | Only with the `otel` feature; see [`guides::metrics`](crate::guides::metrics) and [`guides::traces`](crate::guides::traces) |
 
-Las variables de un componente no declarado no se leen; ver [`guides::components`](crate::guides::components). Con `database_with(...)` o `cursors_with(...)` la configuración llega desde código y tampoco se leen las variables de ese componente; ver «Configuración desde código» en esa guía.
+The variables of an undeclared component are not read; see [`guides::components`](crate::guides::components). With `database_with(...)` or `cursors_with(...)` the configuration comes from code and the variables of that component are not read either; see «Configuration from code» in that guide.
 
-El tamaño del pool multiplica las conexiones: instancias × `DATABASE_POOL_MAX_SIZE` no debe superar `max_connections` de PostgreSQL (100 por defecto), dejando margen para administración y despliegues. En Lambda, cada entorno de ejecución concurrente es una instancia; con mucha concurrencia, usar RDS Proxy o un pooler.
+The pool size multiplies connections: instances × `DATABASE_POOL_MAX_SIZE` must not exceed PostgreSQL's `max_connections` (100 by default), leaving room for administration and deployments. In Lambda, each concurrent execution environment is an instance; with high concurrency, use RDS Proxy or a pooler.
 
-No se carga `.env` automáticamente: exportar las variables o usar la herramienta de ejecución elegida. No registrar credenciales, tokens, claves ni URLs de conexión completas. La configuración específica de una aplicación pertenece a su bootstrap, no a la biblioteca.
+`.env` is not loaded automatically: export the variables or use the chosen execution tool. Do not log credentials, tokens, keys or full connection URLs. Application-specific configuration belongs to its bootstrap, not to the library.
 
-## Observabilidad, límites y salud
+## Observability, limits and health
 
-`run` instala un subscriber global de `tracing` antes de leer el resto de la configuración y escribe en stdout. Las capas adicionales de la aplicación (errores a un servicio externo, trazas) se declaran con `Components::tracing_layer` y se suman a los logs del core; ver [`guides::components`](crate::guides::components). Si la aplicación instaló un subscriber propio antes de llamar a `run`, se respeta y el core no añade el suyo. En JSON, cada línea es un evento con los campos del span de la petición; usar `text` solo para desarrollo local.
+`run` installs a global `tracing` subscriber before reading the rest of the configuration and writes to stdout. With `otel` and `OTEL_TRACES_EXPORTER=otlp`, spans are also exported as OpenTelemetry traces; see [`guides::traces`](crate::guides::traces). Additional application layers (for example, errors to an external service) are declared with `Components::tracing_layer` and are added to the core logs; see [`guides::components`](crate::guides::components). If the application installed its own subscriber before calling `run`, it is respected and the core does not add its own. In JSON, each line is an event with the fields of the request span; use `text` only for local development.
 
-Todas las rutas registradas por la aplicación, y `/openapi.json`, pasan por estas capas, de fuera hacia dentro:
+All routes registered by the application, and `/openapi.json`, go through these layers, from outside in:
 
-| Capa | Comportamiento |
+| Layer | Behaviour |
 |---|---|
-| CORS | Solo con `CORS_ALLOWED_ORIGINS`. Responde los preflight sin llegar a la aplicación y añade las cabeceras a todas las respuestas, también a los errores |
-| Identificador de petición | Reutiliza `x-request-id` si tiene 1–128 caracteres `[A-Za-z0-9._:-]`; si no, genera un UUID. Lo devuelve en la respuesta y queda en `observability::RequestId` |
-| Métricas | Duración y peticiones en curso con atributos acotados; ver [`guides::metrics`](crate::guides::metrics) |
-| Traza | Un span `http_request` con `method`, `route` (plantilla), `path`, `request_id` y `user_id` (UUID local, solo si un extractor hidrató al usuario). Evento `INFO` con estado y latencia; los `5xx` se registran como `ERROR` |
-| Captura de pánicos | Responde `500 internal_error` genérico; el hook de pánico registra mensaje y ubicación |
-| Límite de tiempo | Pasado `REQUEST_TIMEOUT_SECONDS`, cancela el handler y responde `503` con `code: "request_timeout"` |
+| CORS | Only with `CORS_ALLOWED_ORIGINS`. Answers preflight requests without reaching the application and adds the headers to every response, errors included |
+| Request ID | Reuses `x-request-id` if it has 1–128 `[A-Za-z0-9._:-]` characters; otherwise it generates a UUID. Returns it in the response and stores it in `observability::RequestId` |
+| Metrics | Duration and in-flight requests with bounded attributes; see [`guides::metrics`](crate::guides::metrics) |
+| Trace | An `http_request` span with `method`, `route` (template), `path`, `request_id`, `user_id` (local UUID, only if an extractor hydrated the user) and, with OpenTelemetry traces, `trace_id`. An `INFO` event with status and latency; `5xx` responses are logged as `ERROR` |
+| Panic catching | Responds with a generic `500 internal_error`; the panic hook logs the message and location |
+| Timeout | After `REQUEST_TIMEOUT_SECONDS`, cancels the handler and responds `503` with `code: "request_timeout"` |
 
-Las trazas **nunca** registran cabeceras, query string ni cuerpos: pueden contener credenciales, cursores, filtros con datos personales o PII. No añadirlos en capas propias. `x-request-id` lo puede enviar el cliente: sirve para correlacionar, no prueba procedencia ni identidad. El límite de tiempo cubre hasta que el handler devuelve la respuesta, no el envío de cuerpos en streaming.
+Traces **never** log headers, query strings or bodies: they can contain credentials, cursors, filters with personal data or PII. Do not add them in custom layers. `x-request-id` can be sent by the client: it is for correlation, it does not prove origin or identity. The timeout covers until the handler returns the response, not the sending of streaming bodies.
 
-Los errores internos (`ApiError::Internal`) se registran como `ERROR` con su cadena de causas, sin `DETAIL` ni `HINT` de PostgreSQL (contienen valores de filas), dentro del span de la petición, y con backtrace si se arrancó con `RUST_LIB_BACKTRACE=1`. El cliente solo recibe el mensaje genérico. Si la causa es que PostgreSQL no está disponible, se registra como `WARN` y se responde `503 service_unavailable`. Ver «Errores técnicos» en [`guides::errors`](crate::guides::errors).
+Internal errors (`ApiError::Internal`) are logged as `ERROR` with their cause chain, without PostgreSQL `DETAIL` or `HINT` (they contain row values), inside the request span, and with a backtrace if started with `RUST_LIB_BACKTRACE=1`. The client only receives the generic message. If the cause is that PostgreSQL is unavailable, it is logged as `WARN` and the response is `503 service_unavailable`. See «Technical errors» in [`guides::errors`](crate::guides::errors).
 
-El core reserva estas rutas públicas; la aplicación no debe registrarlas:
+The core reserves these public routes; the application must not register them:
 
-| Ruta | Uso |
+| Route | Use |
 |---|---|
-| `GET /health` | Liveness: responde `200 {"status":"ok"}` sin consultar dependencias, para que una caída de PostgreSQL no provoque reinicios en cascada |
-| `GET /health/ready` | Readiness: `SELECT 1` con un límite de 2 s; `503 {"status":"unavailable"}` si falla. Solo la añade `run`, porque necesita el pool |
-| `GET /openapi.json` | Documento OpenAPI compuesto |
+| `GET /health` | Liveness: responds `200 {"status":"ok"}` without checking dependencies, so that a PostgreSQL outage does not cause cascading restarts |
+| `GET /health/ready` | Readiness: `SELECT 1` with a 2 s limit; `503 {"status":"unavailable"}` if it fails. Only `run` adds it, because it needs the pool |
+| `GET /openapi.json` | Composed OpenAPI document |
 
-Las sondas de salud quedan fuera de OpenAPI, de las trazas por petición y del límite general. Exponerlas en un gateway público es una decisión de despliegue.
+Health probes are excluded from OpenAPI, from per-request traces and from the general timeout. Exposing them on a public gateway is a deployment decision.
 
 ### CORS
 
-Desactivado por defecto: sin `CORS_ALLOWED_ORIGINS`, la API no añade cabeceras y los navegadores bloquean las peticiones de otros orígenes. Los clientes que no son navegadores no se ven afectados: CORS no es un control de acceso.
+Disabled by default: without `CORS_ALLOWED_ORIGINS`, the API adds no headers and browsers block requests from other origins. Clients that are not browsers are not affected: CORS is not an access control.
 
-`CORS_ALLOWED_ORIGINS=https://app.example.com,http://localhost:5173` enumera orígenes exactos en forma canónica: esquema `http` o `https`, host en minúsculas, puerto solo si no es el predeterminado, sin ruta ni barra final. Un valor no canónico, vacío entre comas o `*` impide el arranque, porque nunca coincidiría con el `Origin` que envía el navegador o abriría la API a cualquier web.
+`CORS_ALLOWED_ORIGINS=https://app.example.com,http://localhost:5173` lists exact origins in canonical form: `http` or `https` scheme, lowercase host, port only if it is not the default, no path or trailing slash. A non-canonical value, an empty entry between commas or `*` prevents startup, because it would never match the `Origin` the browser sends or it would open the API to any website.
 
-| Cabecera | Valor |
+| Header | Value |
 |---|---|
-| `Access-Control-Allow-Origin` | El origen recibido, si está en la lista; `Vary: origin` |
+| `Access-Control-Allow-Origin` | The received origin, if it is in the list; `Vary: origin` |
 | `Access-Control-Allow-Methods` | `GET, POST, PUT, PATCH, DELETE` |
 | `Access-Control-Allow-Headers` | `authorization, content-type, x-request-id, mcp-protocol-version, mcp-method, mcp-name` |
-| `Access-Control-Expose-Headers` | `x-request-id, www-authenticate` (el reto OAuth de un `401`, necesario para que un cliente MCP en el navegador inicie el login) |
+| `Access-Control-Expose-Headers` | `x-request-id, www-authenticate` (the OAuth challenge of a `401`, needed for an MCP client in the browser to start the login) |
 | `Access-Control-Max-Age` | 600 s |
 
-No se envía `Access-Control-Allow-Credentials`: la autenticación usa `Authorization: Bearer`, no cookies. Si un gateway (por ejemplo, la configuración CORS de API Gateway HTTP API) ya gestiona CORS, no definir la variable: configurarlo en un solo sitio evita cabeceras duplicadas o contradictorias.
+`Access-Control-Allow-Credentials` is not sent: authentication uses `Authorization: Bearer`, not cookies. If a gateway (for example, the CORS configuration of API Gateway HTTP API) already handles CORS, do not set the variable: configuring it in a single place avoids duplicate or contradictory headers.
 
-### Parada ordenada
+### Graceful shutdown
 
-Con el runtime HTTP, SIGTERM o Ctrl+C dejan de aceptar conexiones nuevas, esperan a las peticiones en curso hasta `SHUTDOWN_TIMEOUT_SECONDS`, cierran el resto y después el pool. Con `otel`, exportan también las últimas métricas. El proceso termina con código 0 en ambos casos y el agotamiento del plazo se registra como `WARN`. El periodo de gracia del orquestador (por ejemplo `terminationGracePeriodSeconds`) debe ser mayor que ese plazo. En Lambda, el ciclo de vida lo gestiona el runtime de AWS.
+With the HTTP runtime, SIGTERM or Ctrl+C stop accepting new connections, wait for in-flight requests up to `SHUTDOWN_TIMEOUT_SECONDS`, close the rest and then the pool. With `otel`, they also export the last metrics and traces. The process exits with code 0 in both cases and running out of time is logged as `WARN`. The orchestrator's grace period (for example `terminationGracePeriodSeconds`) must be longer than that timeout. In Lambda, the lifecycle is managed by the AWS runtime.
 
-## Verificador JWT
+## JWT verifier
 
-`jwt`, `better-auth-jwt` y `cognito` comparten verificador; su contrato de seguridad está en [`guides::authentication`](crate::guides::authentication). Toda la configuración se valida al arrancar, antes de descargar el JWKS o conectar a la base de datos. Variables comunes:
+`jwt`, `better-auth-jwt` and `cognito` share a verifier; its security contract is in [`guides::authentication`](crate::guides::authentication). All configuration is validated at startup, before downloading the JWKS or connecting to the database. Common variables:
 
-| Variable | Contrato |
+| Variable | Contract |
 |---|---|
-| `AUTH_JWKS_CACHE_SECONDS` | 300 por defecto, rango 5–3600 |
-| `AUTH_HTTP_TIMEOUT_SECONDS` | 5 por defecto, rango 1–60 segundos |
+| `AUTH_JWKS_CACHE_SECONDS` | 300 by default, range 5–3600 |
+| `AUTH_JWKS_MAX_STALE_SECONDS` | 3600 by default, range 0–86400. Time during which, once the cache has expired, the known keys are still used if the JWKS does not respond; `0` never uses them. See «Limits and cache» in [`guides::authentication`](crate::guides::authentication) |
+| `AUTH_HTTP_TIMEOUT_SECONDS` | 5 by default, range 1–60 seconds |
 
 ### Better Auth
 
-Requiere `auth-better-auth-jwt` y `AUTH_PROVIDER=better-auth-jwt`. El algoritmo es fijo: EdDSA con Ed25519.
+Requires `auth-better-auth-jwt` and `AUTH_PROVIDER=better-auth-jwt`. The algorithm is fixed: EdDSA with Ed25519.
 
-| Variable | Contrato |
+| Variable | Contract |
 |---|---|
-| `AUTH_ISSUER` | Obligatoria; valor exacto de `iss` esperado |
-| `AUTH_AUDIENCE` | Obligatoria; audience que debe contener `aud` |
-| `AUTH_JWKS_URL` | Obligatoria; endpoint confiable de claves públicas |
+| `AUTH_ISSUER` | Required; exact expected value of `iss` |
+| `AUTH_AUDIENCE` | Required; audience that `aud` must contain |
+| `AUTH_JWKS_URL` | Required; trusted public key endpoint |
 
 ### Amazon Cognito
 
-Requiere `auth-cognito` y `AUTH_PROVIDER=cognito`. Issuer, JWKS y algoritmo (RS256) se derivan del user pool.
+Requires `auth-cognito` and `AUTH_PROVIDER=cognito`. Issuer, JWKS and algorithm (RS256) are derived from the user pool.
 
-| Variable | Contrato |
+| Variable | Contract |
 |---|---|
-| `AUTH_COGNITO_USER_POOL_ID` | Obligatoria; `<región>_<id>`, p. ej. `eu-west-1_AbCdEf123` |
-| `AUTH_COGNITO_CLIENT_ID` | Obligatoria; app client cuyos tokens acepta la API |
-| `AUTH_COGNITO_TOKEN_USE` | Obligatoria: `access` (comprueba `client_id`) o `id` (comprueba `aud`). Sin valor por defecto: decide qué perfil llega para aprovisionar |
+| `AUTH_COGNITO_USER_POOL_ID` | Required; `<region>_<id>`, e.g. `eu-west-1_AbCdEf123` |
+| `AUTH_COGNITO_CLIENT_ID` | Required; app client whose tokens the API accepts |
+| `AUTH_COGNITO_TOKEN_USE` | Required: `access` (checks `client_id`) or `id` (checks `aud`). No default value: it decides which profile arrives for provisioning |
 
-### Genérico
+### Generic
 
-Requiere `auth-jwt` y `AUTH_PROVIDER=jwt`.
+Requires `auth-jwt` and `AUTH_PROVIDER=jwt`.
 
-| Variable | Contrato |
+| Variable | Contract |
 |---|---|
-| `AUTH_JWT_ALGORITHM` | Obligatoria: `EdDSA`, `RS256` o `ES256`, exacto y sin valor por defecto |
-| `AUTH_ISSUER` | Obligatoria; valor exacto de `iss` esperado |
-| `AUTH_AUDIENCE` | Obligatoria; audience que debe contener `aud` |
-| `AUTH_JWKS_URL` | Obligatoria; endpoint confiable de claves públicas |
-| `AUTH_JWT_NAME_CLAIM`, `AUTH_JWT_EMAIL_CLAIM` | Claims del perfil opcional; `name` y `email` por defecto |
+| `AUTH_JWT_ALGORITHM` | Required: `EdDSA`, `RS256` or `ES256`, exact and with no default value |
+| `AUTH_ISSUER` | Required; exact expected value of `iss` |
+| `AUTH_AUDIENCE` | Required; audience that `aud` must contain |
+| `AUTH_JWKS_URL` | Required; trusted public key endpoint |
+| `AUTH_JWT_NAME_CLAIM`, `AUTH_JWT_EMAIL_CLAIM` | Claims of the optional profile; `name` and `email` by default |
 
-Para comprobar `client_id` en lugar de `aud` o exigir otros claims, construir [`JwtProvider`](crate::auth::providers::jwt::JwtProvider) en `build_app`; ver [`guides::authentication`](crate::guides::authentication).
+To check `client_id` instead of `aud` or to require other claims, build [`JwtProvider`](crate::auth::providers::jwt::JwtProvider) in `build_app`; see [`guides::authentication`](crate::guides::authentication).
 
-En Lambda, combinar `runtime-lambda` con la feature del provider (`auth-better-auth-jwt`, `auth-cognito` o `auth-jwt`): la API verifica el token también allí, sin authorizer JWT en API Gateway (ver «AWS HTTP API v2 y Lambda» en [`guides::authentication`](crate::guides::authentication)).
+In Lambda, combine `runtime-lambda` with the provider feature (`auth-better-auth-jwt`, `auth-cognito` or `auth-jwt`): the API verifies the token there too, without a JWT authorizer in API Gateway (see «AWS HTTP API v2 and Lambda» in [`guides::authentication`](crate::guides::authentication)).
 
-## PostgreSQL y TLS
+## PostgreSQL and TLS
 
-Se aceptan URLs PostgreSQL, no cadenas keyword como `host=... user=...`. El parser de PostgreSQL interpreta la conexión y el pool aplica esta política explícita:
+PostgreSQL URLs are accepted, not keyword strings such as `host=... user=...`. The PostgreSQL parser interprets the connection and the pool applies this explicit policy:
 
-| `sslmode` en la URL | Comportamiento |
+| `sslmode` in the URL | Behaviour |
 |---|---|
-| Ausente o `disable` | Sin TLS |
-| `require` | TLS obligatorio con validación de certificado y nombre del servidor |
+| Absent or `disable` | No TLS |
+| `require` | TLS required with certificate and server name validation |
 
-`prefer`, modos desconocidos y parámetros duplicados se rechazan. No hay fallback a texto plano ni selección por hostname. Para una base remota que deba cifrarse, declarar `sslmode=require`; que un host sea remoto no activa TLS automáticamente.
+`prefer`, unknown modes and duplicate parameters are rejected. There is no fallback to plain text and no selection by hostname. For a remote database that must be encrypted, set `sslmode=require`; a host being remote does not enable TLS automatically. TLS uses rustls with the `aws-lc-rs` provider and the `webpki-roots` certificates. As a security measure, following the current recommendation to adopt post-quantum algorithms, it offers the hybrid post-quantum key exchange `X25519MLKEM768` first, which protects recorded traffic against future decryption with a quantum computer; it falls back to classical groups if the server does not offer it. The server only offers it from PostgreSQL 18 with OpenSSL 3.5 or later and `ssl_groups` listing it (for example `ssl_groups = 'X25519MLKEM768:X25519:prime256v1'`); PostgreSQL 18's default does not include it. Building needs a C compiler for `aws-lc-sys`.
 
-Se usan raíces públicas de Mozilla y un provider Rustls explícito. No hay configuración de CA privadas, certificados de cliente ni opción para desactivar verificación. Una aplicación que necesite esas capacidades debe ampliar su integración, no ignorar errores de certificado. Las credenciales especiales de una URL deben codificarse correctamente.
+Mozilla's public roots and an explicit Rustls provider are used. There is no configuration for private CAs, client certificates or an option to disable verification. An application that needs those capabilities must extend its integration, not ignore certificate errors. Special characters in URL credentials must be encoded correctly.
 
-## Ciclo de arranque
+## Startup sequence
 
-`run(components, build_app)` elige el [runtime](#runtime), valida la configuración de los componentes declarados (crea el pool sin conectar), la configuración HTTP común e instala el proveedor de métricas si se compiló `otel`. Cualquier error de configuración detiene el arranque antes de ejecutar código de la aplicación con [`Error::Configuration`](crate::Error::Configuration), que indica la variable sin mostrar su valor. Los demás fallos de arranque tienen su propia variante (PostgreSQL o emisor de tokens no disponibles, error de `build_app`, runtime); ver «Errores de arranque» en [`guides::errors`](crate::guides::errors). Después entrega `Resources` al factory, que construye repositorios, llama a `resources.auth_service(resolver).await?` si declaró `.auth()` y devuelve `Application`. El verificador directo descarga un JWKS utilizable cuando se construye su servicio. Por último, `run` avisa (`WARN`) de cada componente declarado que el factory no pidió, comprueba PostgreSQL si se declaró `.database()` y compone el router con las capas comunes, OpenAPI y `/health`.
+`run(components, build_app)` selects the [runtime](#runtime), validates the configuration of the declared components (creates the pool without connecting) and the common HTTP configuration, and installs the metrics and trace providers if `otel` was compiled. Any configuration error stops startup before any application code runs with [`Error::Configuration`](crate::Error::Configuration), which names the variable without showing its value. Other startup failures have their own variant (PostgreSQL or token issuer unavailable, `build_app` error, runtime); see «Startup errors» in [`guides::errors`](crate::guides::errors). Then it hands `Resources` to the factory, which builds repositories, calls `resources.auth_service(resolver).await?` if it declared `.auth()` and returns `Application`. The direct verifier downloads a usable JWKS when its service is built. Finally, `run` warns (`WARN`) about each declared component that the factory did not ask for, checks PostgreSQL if `.database()` was declared and composes the router with the common layers, OpenAPI and `/health`.
 
-`Application::into_router` aplica las mismas capas con los valores por defecto (sin CORS, métricas sobre el proveedor global) e incluye `/health` (`/health/ready` sin comprobación de base), para probar el comportamiento real sin listener.
+`Application::into_router` applies the same layers with the default values (no CORS, metrics on the global provider) and includes `/health` (`/health/ready` without a database check), to test the real behaviour without a listener.
 
-La biblioteca no crea ni modifica el esquema, no genera SQL y no comprueba tablas al arrancar. La comprobación de conexión ejecuta `SELECT 1`. La aplicación es responsable de preparar su esquema y aportar rutas coherentes con su documento OpenAPI.
+The library does not create or modify the schema, does not generate SQL and does not check tables at startup. The connection check runs `SELECT 1`. The application is responsible for preparing its schema and providing routes consistent with its OpenAPI document.

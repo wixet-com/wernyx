@@ -1,29 +1,29 @@
-//! Selección del runtime al arrancar: servidor HTTP o AWS Lambda.
+//! Runtime selection at startup: HTTP server or AWS Lambda.
 //!
-//! Las features solo añaden capacidades: el servidor HTTP se compila siempre y
-//! `runtime-lambda` añade Lambda. Cuál se usa se decide en cada arranque:
+//! Features only add capabilities: the HTTP server is always compiled and
+//! `runtime-lambda` adds Lambda. Which one is used is decided at each startup:
 //!
-//! 1. `WX_RUNTIME=http|lambda`, si está definida.
-//! 2. Si no, Lambda cuando existe `AWS_LAMBDA_RUNTIME_API`, que Lambda (y `cargo lambda watch`)
-//!    define siempre; servidor HTTP en otro caso.
+//! 1. `WX_RUNTIME=http|lambda`, if set.
+//! 2. Otherwise, Lambda when `AWS_LAMBDA_RUNTIME_API` exists, which Lambda (and `cargo lambda watch`)
+//!    always sets; the HTTP server otherwise.
 //!
-//! Elegir Lambda sin haber compilado `runtime-lambda` detiene el arranque: nunca se cae a HTTP
-//! en silencio. `WX_RUNTIME=http` sirve para Lambda Web Adapter, que ejecuta un servidor HTTP
-//! dentro de Lambda con `AWS_LAMBDA_RUNTIME_API` presente.
+//! Choosing Lambda without having compiled `runtime-lambda` stops startup: it never silently
+//! falls back to HTTP. `WX_RUNTIME=http` is for Lambda Web Adapter, which runs an HTTP server
+//! inside Lambda with `AWS_LAMBDA_RUNTIME_API` present.
 
 use crate::{configuration::optional, error::ConfigError, server};
 
-/// Runtime elegido para este proceso.
+/// Runtime chosen for this process.
 pub(crate) enum Runtime {
-    /// Servidor HTTP con parada ordenada.
+    /// HTTP server with graceful shutdown.
     Http(server::Settings),
-    /// Invocaciones de API Gateway HTTP API v2.
+    /// API Gateway HTTP API v2 invocations.
     #[cfg(feature = "runtime-lambda")]
     Lambda,
 }
 
 impl Runtime {
-    /// Lee la selección y, solo para HTTP, `PORT` y `SHUTDOWN_TIMEOUT_SECONDS`.
+    /// Reads the selection and, for HTTP only, `PORT` and `SHUTDOWN_TIMEOUT_SECONDS`.
     pub fn from_env() -> Result<Self, ConfigError> {
         let explicit = optional("WX_RUNTIME")?;
         let lambda_api = optional("AWS_LAMBDA_RUNTIME_API")?.is_some();
@@ -42,7 +42,7 @@ impl Runtime {
         }
     }
 
-    /// Si se ejecuta en Lambda: decide los atributos `cloud.*`/`faas.*` de las métricas.
+    /// Whether it runs in Lambda: decides the `cloud.*`/`faas.*` metric attributes.
     pub fn is_lambda(&self) -> bool {
         match self {
             Self::Http(_) => false,
@@ -51,12 +51,12 @@ impl Runtime {
         }
     }
 
-    /// Si se registran las métricas de estado (peticiones en curso y pool).
+    /// Whether the state metrics (in-flight requests and pool) are registered.
     ///
-    /// En Lambda no. El envío ocurre después de responder, cuando las peticiones en curso
-    /// valen siempre 0, y el pool de cada entorno de vida corta dice poco. Solo añadirían
-    /// líneas de log y métricas facturadas en cada invocación. Las métricas de negocio y la
-    /// duración HTTP se registran igual en ambos runtimes.
+    /// Not in Lambda. Export happens after responding, when in-flight requests are
+    /// always 0, and the pool of each short-lived environment says little. They would only add
+    /// log lines and billed metrics on every invocation. Business metrics and HTTP
+    /// duration are recorded the same way in both runtimes.
     pub fn state_metrics(&self) -> bool {
         !self.is_lambda()
     }
@@ -69,21 +69,21 @@ enum Kind {
     Lambda,
 }
 
-/// Selección pura, sin leer el entorno.
+/// Pure selection, without reading the environment.
 fn select(explicit: Option<&str>, lambda_api: bool) -> Result<Kind, ConfigError> {
     match explicit {
         Some("http") => Ok(Kind::Http),
         Some("lambda") => {
-            lambda("WX_RUNTIME=lambda requiere compilar con --features runtime-lambda")
+            lambda("WX_RUNTIME=lambda requires building with --features runtime-lambda")
         }
         Some(_) => Err(ConfigError::of(
             "WX_RUNTIME",
-            "WX_RUNTIME debe ser http o lambda; sin definir, se detecta por AWS_LAMBDA_RUNTIME_API",
+            "WX_RUNTIME must be http or lambda; if unset, it is detected from AWS_LAMBDA_RUNTIME_API",
         )),
         None if lambda_api => lambda(
-            "Detectado AWS Lambda (AWS_LAMBDA_RUNTIME_API), pero el binario no incluye \
-             runtime-lambda: compilar con --features runtime-lambda, o definir WX_RUNTIME=http \
-             para servir HTTP dentro de Lambda (Lambda Web Adapter)",
+            "AWS Lambda detected (AWS_LAMBDA_RUNTIME_API), but the binary does not include \
+             runtime-lambda: build with --features runtime-lambda, or set WX_RUNTIME=http to \
+             serve HTTP inside Lambda (Lambda Web Adapter)",
         ),
         None => Ok(Kind::Http),
     }
@@ -120,7 +120,7 @@ mod tests {
 
     #[test]
     fn explicit_choice_overrides_detection() {
-        // Lambda Web Adapter: servidor HTTP dentro de Lambda.
+        // Lambda Web Adapter: HTTP server inside Lambda.
         assert_eq!(select(Some("http"), true).unwrap(), Kind::Http);
         let explicit = select(Some("lambda"), false);
         #[cfg(feature = "runtime-lambda")]
@@ -141,7 +141,7 @@ mod tests {
                 let error = select(Some(invalid), lambda_api).unwrap_err().to_string();
                 assert_eq!(
                     error,
-                    "WX_RUNTIME debe ser http o lambda; sin definir, se detecta por \
+                    "WX_RUNTIME must be http or lambda; if unset, it is detected from \
                      AWS_LAMBDA_RUNTIME_API"
                 );
             }

@@ -1,4 +1,4 @@
-// Como una aplicación: Axum, utoipa y uuid desde las reexportaciones de `wx_api`.
+// Like an application: Axum, utoipa and uuid from the `wx_api` re-exports.
 use tower::ServiceExt;
 use wx_api::auth::{
     AuthIdentity, AuthService, AuthenticatedUser, AuthenticationProvider, CurrentUser, UserResolver,
@@ -102,8 +102,8 @@ async fn public_api_composes_authentication_router_and_openapi() {
     assert!(document["paths"].is_object());
 }
 
-/// La configuración desde código y las capas de tracing se componen con cualquier
-/// declaración; `run` no se ejecuta.
+/// Configuration from code and tracing layers compose with any declaration; `run` is not
+/// executed.
 #[test]
 fn components_accept_code_configuration_and_tracing_layers() {
     use std::time::Duration;
@@ -130,14 +130,14 @@ fn components_accept_code_configuration_and_tracing_layers() {
 fn library_errors_are_typed_and_application_errors_travel_as_anyhow() {
     use wx_api::{ConfigError, Error, database::is_unavailable, pagination::CursorSigner};
 
-    let error: ConfigError = CursorSigner::from_base64("clave-corta").unwrap_err();
+    let error: ConfigError = CursorSigner::from_base64("short-key").unwrap_err();
     assert_eq!(error.setting(), Some("CURSOR_HMAC_KEY"));
-    assert!(!error.to_string().contains("clave-corta"));
+    assert!(!error.to_string().contains("short-key"));
     assert!(matches!(Error::from(error), Error::Configuration(_)));
 
-    // Los errores técnicos de la aplicación usan el `anyhow` reexportado.
-    let application: wx_api::anyhow::Error = wx_api::anyhow::anyhow!("secreto no encontrado");
+    // The application's technical errors use the re-exported `anyhow`.
+    let application: wx_api::anyhow::Error = wx_api::anyhow::anyhow!("secret not found");
     assert!(!is_unavailable(&application));
     let error = Error::Application(application);
-    assert!(format!("{error:?}").contains("secreto no encontrado"));
+    assert!(format!("{error:?}").contains("secret not found"));
 }

@@ -15,15 +15,16 @@ use crate::error::ConfigError;
 
 const MAX_CURSOR_LENGTH: usize = 4096;
 const CURSOR_VERSION: u8 = 1;
-/// Separa estas firmas de cualquier otro uso de la misma clave. Es fija y neutral: cada
-/// aplicación ya tiene su `CURSOR_HMAC_KEY`. Cambiarla invalida todos los cursores emitidos.
+/// Separates these signatures from any other use of the same key. It is fixed and neutral:
+/// each application already has its own `CURSOR_HMAC_KEY`. Changing it invalidates all
+/// issued cursors.
 const SIGNING_DOMAIN: &[u8] = b"wx-api.pagination.cursor.v1.";
 
 pub const DEFAULT_PAGE_LIMIT: u16 = 20;
 
-/// Filas que la búsqueda híbrida recorre en orden antes de pasar al índice de trigramas
-/// (`:scan_budget` en la plantilla de `guides::pagination`). Fijo para todas las consultas:
-/// acota el peor caso a unos 25 ms con un millón de filas.
+/// Rows that the hybrid search scans in order before moving on to the trigram index
+/// (`:scan_budget` in the `guides::pagination` template). Fixed for all queries: it bounds
+/// the worst case to about 25 ms with a million rows.
 pub const SEARCH_SCAN_BUDGET: i64 = 10_000;
 
 #[derive(Debug)]
@@ -61,7 +62,7 @@ pub fn default_page_limit() -> u16 {
     DEFAULT_PAGE_LIMIT
 }
 
-/// Página de un listado. La construye [`PageQuery`]; puede ganar campos sin romper la API.
+/// A page of a listing. Built by [`PageQuery`]; it may gain fields without breaking the API.
 #[derive(Debug, Serialize, ToSchema)]
 #[non_exhaustive]
 pub struct CursorPage<T> {
@@ -106,22 +107,22 @@ impl CursorSigner {
         Self(key)
     }
 
-    /// Clave de `CURSOR_HMAC_KEY`; el error ([`ConfigError::setting`] = `CURSOR_HMAC_KEY`)
-    /// no incluye el valor.
+    /// Key from `CURSOR_HMAC_KEY`; the error ([`ConfigError::setting`] = `CURSOR_HMAC_KEY`)
+    /// does not include the value.
     pub fn from_base64(encoded: &str) -> Result<Self, ConfigError> {
-        // No incluir el valor ni los errores del decodificador en mensajes de arranque.
+        // Do not include the value or decoder errors in startup messages.
         let invalid = |message: &'static str| ConfigError::of("CURSOR_HMAC_KEY", message);
         if encoded.len() != 44 {
             return Err(invalid(
-                "CURSOR_HMAC_KEY debe codificar exactamente 32 bytes en Base64 estándar",
+                "CURSOR_HMAC_KEY must encode exactly 32 bytes in standard Base64",
             ));
         }
         let decoded = STANDARD
             .decode(encoded)
-            .map_err(|_| invalid("CURSOR_HMAC_KEY no es Base64 estándar válido"))?;
+            .map_err(|_| invalid("CURSOR_HMAC_KEY is not valid standard Base64"))?;
         let key: [u8; 32] = decoded
             .try_into()
-            .map_err(|_| invalid("CURSOR_HMAC_KEY debe codificar exactamente 32 bytes"))?;
+            .map_err(|_| invalid("CURSOR_HMAC_KEY must encode exactly 32 bytes"))?;
         Ok(Self::from_key(key))
     }
 

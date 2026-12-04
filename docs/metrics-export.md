@@ -1,90 +1,90 @@
-# Exportación de métricas: OTLP y CloudWatch EMF
+# Metrics export: OTLP and CloudWatch EMF
 
-Esta guía explica qué ocurre desde que el código registra una métrica hasta que aparece en el backend, y cómo elegir entre los dos exportadores de la feature `otel`. Las variables de configuración y las reglas para crear métricas están en [`guides::metrics`](crate::guides::metrics).
+This guide explains what happens from the moment the code records a metric until it appears in the backend, and how to choose between the two exporters of the `otel` feature. The configuration variables and the rules for creating metrics are in [`guides::metrics`](crate::guides::metrics).
 
-## Resumen
+## Summary
 
-- El código de la aplicación usa siempre la **API** de OpenTelemetry. El exportador se elige al desplegar con `OTEL_METRICS_EXPORTER` (`otlp` u `emf`), sin cambiar código.
-- Registrar una medición solo actualiza memoria: no hace E/S ni espera red.
-- El envío ocurre aparte: cada `OTEL_METRIC_EXPORT_INTERVAL`, al terminar cada invocación en Lambda y al apagar.
-- **OTLP** envía por HTTP a un collector o a cualquier backend compatible. **EMF** escribe líneas JSON en stdout y CloudWatch Logs las convierte en métricas. Solo sirve para CloudWatch y está pensado para Lambda.
+- Application code always uses the OpenTelemetry **API**. The exporter is chosen at deployment with `OTEL_METRICS_EXPORTER` (`otlp` or `emf`), without changing code.
+- Recording a measurement only updates memory: it does no I/O and does not wait on the network.
+- Sending happens separately: every `OTEL_METRIC_EXPORT_INTERVAL`, at the end of each invocation in Lambda and at shutdown.
+- **OTLP** sends over HTTP to a collector or to any compatible backend. **EMF** writes JSON lines to stdout and CloudWatch Logs turns them into metrics. It only works with CloudWatch and is intended for Lambda.
 
-## Recorrido de una medición
+## Path of a measurement
 
 ```text
- código                SDK (memoria)                 lector periódico           exportador       destino
+ code                  SDK (memory)                  periodic reader            exporter         destination
 ───────────           ─────────────────────         ──────────────────         ──────────       ─────────────────────
-counter.add(1, …) ──▶ agrega por métrica y     ──▶  recoge y reinicia    ──▶   otlp ──HTTP──▶  collector / backend
-histogram.record(…)   conjunto de atributos         (intervalo, fin de         emf ──stdout─▶  CloudWatch Logs
-                      (suma, recuento, mín…)        invocación o apagado)                       └▶ métricas CloudWatch
+counter.add(1, …) ──▶ aggregates per metric and ──▶  collects and resets  ──▶   otlp ──HTTP──▶  collector / backend
+histogram.record(…)   attribute set                 (interval, end of          emf ──stdout─▶  CloudWatch Logs
+                      (sum, count, min…)            invocation or shutdown)                     └▶ CloudWatch metrics
 ```
 
-1. **Registro.** `add` o `record` busca el conjunto de atributos de la medición y actualiza sus agregados en memoria: suma de un contador o recuento, suma, mínimo, máximo y buckets de un histograma. No se guarda cada medición individual.
-2. **Recogida.** El lector periódico (`PeriodicReader` del SDK) lee los agregados en tres momentos: cada `OTEL_METRIC_EXPORT_INTERVAL` (60 s por defecto), al terminar cada invocación de Lambda y en la parada ordenada. Con temporalidad delta, los reinicia en cada recogida.
-3. **Exportación.** El exportador elegido convierte los agregados a su formato y los envía. Un fallo se registra como `WARN` y nunca detiene la API.
+1. **Recording.** `add` or `record` looks up the measurement's attribute set and updates its in-memory aggregates: the sum of a counter, or the count, sum, minimum, maximum and buckets of a histogram. Individual measurements are not stored.
+2. **Collection.** The periodic reader (the SDK's `PeriodicReader`) reads the aggregates at three moments: every `OTEL_METRIC_EXPORT_INTERVAL` (60 s by default), at the end of each Lambda invocation and during graceful shutdown. With delta temporality, it resets them on every collection.
+3. **Export.** The selected exporter converts the aggregates to its format and sends them. A failure is logged as `WARN` and never stops the API.
 
-Sin la feature `otel` no hay SDK: la API de OpenTelemetry no hace nada y cada registro cuesta unos pocos nanosegundos.
+Without the `otel` feature there is no SDK: the OpenTelemetry API does nothing and each recording costs a few nanoseconds.
 
-## Temporalidad
+## Temporality
 
-Indica qué representa cada valor enviado. Ejemplo: un contador recibe 2 mediciones antes del primer envío y 3 antes del segundo.
+It states what each sent value represents. Example: a counter receives 2 measurements before the first export and 3 before the second.
 
-| Temporalidad | Primer envío | Segundo envío | El backend… |
+| Temporality | First export | Second export | The backend… |
 |---|---|---|---|
-| `cumulative` | 2 | 5 | resta envíos consecutivos de la **misma** serie para obtener el ritmo |
-| `delta` | 2 | 3 | suma los valores recibidos, vengan del proceso que vengan |
+| `cumulative` | 2 | 5 | subtracts consecutive exports of the **same** series to get the rate |
+| `delta` | 2 | 3 | sums the received values, whichever process they come from |
 
-Cada proceso (contenedor o entorno de Lambda) tiene sus propios contadores y su `service.instance.id`. En Lambda hay muchos entornos de vida corta. Con `cumulative`, cada uno es una serie que empieza en cero; con `delta`, el backend suma sin seguir entornos.
+Each process (container or Lambda environment) has its own counters and its own `service.instance.id`. Lambda has many short-lived environments. With `cumulative`, each one is a series that starts at zero; with `delta`, the backend sums without tracking environments.
 
-- OTLP: `cumulative` por defecto. Usar `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` si el backend o el collector lo admiten (Datadog, New Relic, Honeycomb, Dynatrace y la mayoría de servicios gestionados). Mantener `cumulative` con Prometheus.
-- EMF: siempre `delta`, que es lo que CloudWatch espera: cada documento es lo ocurrido en ese periodo.
+- OTLP: `cumulative` by default. Use `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` if the backend or collector supports it (Datadog, New Relic, Honeycomb, Dynatrace and most managed services). Keep `cumulative` with Prometheus.
+- EMF: always `delta`, which is what CloudWatch expects: each document is what happened in that period.
 
-Los `UpDownCounter` (peticiones en curso, estado del pool; solo fuera de Lambda) se envían siempre como valor actual, con cualquier temporalidad.
+`UpDownCounter`s (in-flight requests, pool state; only outside Lambda) are always sent as the current value, with any temporality.
 
 ## OTLP
 
-### Cómo sale
+### How it is sent
 
-El exportador hace un `POST` OTLP/HTTP con protobuf a `OTEL_EXPORTER_OTLP_ENDPOINT` + `/v1/metrics`, o a `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`. Usa un cliente HTTP bloqueante en un hilo propio, fuera del runtime asíncrono que atiende las peticiones. `OTEL_EXPORTER_OTLP_TIMEOUT` limita cada envío y `OTEL_EXPORTER_OTLP_HEADERS` añade cabeceras como claves de API. El core nunca registra el destino ni las cabeceras.
+The exporter makes an OTLP/HTTP `POST` with protobuf to `OTEL_EXPORTER_OTLP_ENDPOINT` + `/v1/metrics`, or to `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`. It uses a blocking HTTP client on its own thread, outside the async runtime that serves requests. `OTEL_EXPORTER_OTLP_TIMEOUT` limits each export and `OTEL_EXPORTER_OTLP_HEADERS` adds headers such as API keys. The core never logs the destination or the headers.
 
-### En contenedores
+### In containers
 
-Lo habitual es un collector como *sidecar* o *daemonset* en `localhost:4318`. La aplicación envía cada 60 s y el collector agrupa, reintenta y reenvía al backend. Así las credenciales del backend quedan en el collector y no en la aplicación.
+The usual setup is a collector as a *sidecar* or *daemonset* on `localhost:4318`. The application sends every 60 s and the collector batches, retries and forwards to the backend. This way the backend credentials stay in the collector and not in the application.
 
-### En Lambda
+### In Lambda
 
-Entre invocaciones Lambda congela el proceso: el intervalo periódico no avanza y un entorno puede destruirse sin aviso. Por eso el core exporta además al terminar cada invocación:
+Between invocations Lambda freezes the process: the periodic interval does not advance and an environment can be destroyed without notice. That is why the core also exports at the end of each invocation:
 
 ```text
-API Gateway ──evento──▶ handler ──respuesta──▶ Runtime API ──▶ cliente
-                                                    │
-                                                    └─▶ envío de métricas (máx. 2 s) ──▶ siguiente evento
+API Gateway ──event──▶ handler ──response──▶ Runtime API ──▶ client
+                                                  │
+                                                  └─▶ metrics export (max. 2 s) ──▶ next event
 ```
 
-- **Después de entregar la respuesta.** El runtime envía la respuesta y después llama al envío. El cliente no espera, pero ese tiempo cuenta en la duración facturada y el entorno no atiende el siguiente evento hasta terminar.
-- **Con límite de 2 s.** Si el destino no responde, la invocación termina igualmente con un `WARN` y lo pendiente sale en el siguiente envío. Con un destino caído, cada invocación tarda hasta 2 s más: vigilar ese aviso.
-- **Nada pendiente al apagar**, porque cada invocación ya exportó lo suyo.
+- **After delivering the response.** The runtime sends the response and then calls the export. The client does not wait, but that time counts towards the billed duration and the environment does not serve the next event until it finishes.
+- **With a 2 s limit.** If the destination does not respond, the invocation ends anyway with a `WARN` and anything pending goes out in the next export. With a destination down, each invocation takes up to 2 s longer: watch for that warning.
+- **Nothing pending at shutdown**, because each invocation already exported its own data.
 
-Destino recomendado: una capa de collector en la propia función (ADOT o la de opentelemetry-lambda) escuchando en `http://localhost:4318`. Cada envío tarda alrededor de 1 ms. A cambio, la capa añade arranque en frío y memoria. Enviar directamente al backend por red funciona, pero cada invocación paga la latencia de red.
+Recommended destination: a collector layer in the function itself (ADOT or the opentelemetry-lambda one) listening on `http://localhost:4318`. Each export takes about 1 ms. In exchange, the layer adds cold start time and memory. Sending directly to the backend over the network works, but each invocation pays the network latency.
 
 ## CloudWatch EMF
 
-### Cómo sale
+### How it is sent
 
-El exportador EMF escribe en stdout una línea JSON (un *documento*) por cada conjunto de dimensiones con datos. Lambda entrega stdout a CloudWatch Logs, que reconoce el bloque `_aws`, extrae las métricas y las publica en CloudWatch con un pequeño retraso. No hay red ni collector, y escribir en stdout no puede quedarse esperando a un destino caído.
+The EMF exporter writes to stdout one JSON line (a *document*) per dimension set with data. Lambda delivers stdout to CloudWatch Logs, which recognizes the `_aws` block, extracts the metrics and publishes them to CloudWatch with a small delay. There is no network or collector, and writing to stdout cannot get stuck waiting on a destination that is down.
 
-Fuera de Lambda, stdout no basta: hace falta el agente de CloudWatch para que se extraigan las métricas, y AWS recomienda OTLP en contenedores.
+Outside Lambda, stdout is not enough: the CloudWatch agent is needed to extract the metrics, and AWS recommends OTLP in containers.
 
-### Un documento comentado
+### An annotated document
 
-Documento real tras una petición `GET /users` respondida con `422`, con `OTEL_SERVICE_NAME=prueba-axum`:
+Real document after a `GET /users` request answered with `422`, with `OTEL_SERVICE_NAME=example-axum`:
 
 ```json
 {
   "_aws": {
     "Timestamp": 1795340804663,
     "CloudWatchMetrics": [{
-      "Namespace": "prueba-axum",
+      "Namespace": "example-axum",
       "Dimensions": [["http.request.method", "http.response.status_code", "http.route", "url.scheme"]],
       "Metrics": [{ "Name": "http.server.request.duration", "Unit": "Seconds" }]
     }]
@@ -94,102 +94,102 @@ Documento real tras una petición `GET /users` respondida con `422`, con `OTEL_S
   "http.route": "/users",
   "url.scheme": "http",
   "http.server.request.duration": { "Count": 1, "Sum": 0.00031203, "Min": 0.00031203, "Max": 0.00031203 },
-  "service.name": "prueba-axum",
+  "service.name": "example-axum",
   "service.instance.id": "772c96ae-2a93-4f88-8fdf-8f8a6559dc67",
   "cloud.provider": "aws",
   "cloud.platform": "aws_lambda",
-  "faas.name": "prueba_axum",
+  "faas.name": "example_axum",
   "faas.version": "1",
   "faas.max_memory": "4294967296"
 }
 ```
 
-- `_aws` dice a CloudWatch qué extraer: en el namespace `prueba-axum`, la métrica `http.server.request.duration` en segundos, con esas cuatro dimensiones.
-- Las dimensiones son los atributos de la métrica. Sus valores están en la raíz del documento, siempre como texto.
-- El valor de la métrica está en la raíz con su nombre. Un histograma es un conjunto estadístico: CloudWatch calcula media, mínimo, máximo, suma y recuento por periodo, pero no percentiles.
-- El resto de campos (`service.instance.id`, `faas.*`, `cloud.*`) son atributos del recurso. CloudWatch no los convierte en métricas, pero se pueden consultar con Logs Insights.
+- `_aws` tells CloudWatch what to extract: in the `example-axum` namespace, the `http.server.request.duration` metric in seconds, with those four dimensions.
+- The dimensions are the metric's attributes. Their values are at the root of the document, always as text.
+- The metric value is at the root under its name. A histogram is a statistic set: CloudWatch computes average, minimum, maximum, sum and count per period, but not percentiles.
+- The remaining fields (`service.instance.id`, `faas.*`, `cloud.*`) are resource attributes. CloudWatch does not turn them into metrics, but they can be queried with Logs Insights.
 
-### Reglas de conversión
+### Conversion rules
 
-| Dato OpenTelemetry | En EMF |
+| OpenTelemetry data | In EMF |
 |---|---|
-| Contador, `UpDownCounter`, gauge | Un número |
-| Histograma | `{ "Count", "Sum", "Min", "Max" }`, como el exportador `awsemf` del collector de AWS |
-| Atributos de la métrica | Dimensiones, ordenadas por clave; valores como texto |
-| Atributos del recurso | Campos del documento, nunca dimensiones. Se omiten los `telemetry.sdk.*` |
-| Unidad UCUM | `s` → `Seconds`, `ms` → `Milliseconds`, `us` → `Microseconds`, `By` → `Bytes`, `%` → `Percent`, `{…}` → `Count`; el resto, sin unidad |
-| Varias métricas con las mismas dimensiones | Un solo documento, hasta 100 métricas |
+| Counter, `UpDownCounter`, gauge | A number |
+| Histogram | `{ "Count", "Sum", "Min", "Max" }`, like the `awsemf` exporter of the AWS collector |
+| Metric attributes | Dimensions, sorted by key; values as text |
+| Resource attributes | Document fields, never dimensions. `telemetry.sdk.*` are omitted |
+| UCUM unit | `s` → `Seconds`, `ms` → `Milliseconds`, `us` → `Microseconds`, `By` → `Bytes`, `%` → `Percent`, `{…}` → `Count`; anything else, no unit |
+| Several metrics with the same dimensions | A single document, up to 100 metrics |
 
-CloudWatch descarta el documento entero si una dimensión está vacía, no es ASCII imprimible, supera 1024 caracteres o hay más de 30. También si un valor es NaN o infinito. El exportador descarta solo esos puntos y registra un `WARN` con el nombre de la métrica, sin valores. Las [convenciones fijas](crate::guides::metrics) (enums con valores ASCII) lo evitan.
+CloudWatch discards the whole document if a dimension is empty, is not printable ASCII, exceeds 1024 characters or there are more than 30. Also if a value is NaN or infinite. The exporter discards only those points and logs a `WARN` with the metric name, without values. The [fixed conventions](crate::guides::metrics) (enums with ASCII values) prevent this.
 
-### Consultar los datos
+### Querying the data
 
-- **Métricas:** CloudWatch → Metrics → namespace `OTEL_SERVICE_NAME` → el conjunto de dimensiones. Para un contador de negocio, la estadística `Sum` por periodo da el número de hechos.
-- **Logs Insights**, sobre el grupo de logs de la función. Los nombres con puntos van entre comillas invertidas:
+- **Metrics:** CloudWatch → Metrics → namespace `OTEL_SERVICE_NAME` → the dimension set. For a business counter, the `Sum` statistic per period gives the number of facts.
+- **Logs Insights**, over the function's log group. Names with dots go between backticks:
 
 ```text
 filter ispresent(`users.provisioned`)
 | stats sum(`users.provisioned`) by bin(5m), `faas.instance`
 ```
 
-## Elegir exportador
+## Choosing an exporter
 
 | | `otlp` | `emf` |
 |---|---|---|
-| Destinos | Cualquiera con OTLP: Grafana, Datadog, Honeycomb, New Relic, Prometheus mediante collector, CloudWatch mediante collector | Solo CloudWatch |
-| Dónde funciona | Contenedores y Lambda | Lambda. En contenedores necesita el agente de CloudWatch |
-| Coste por invocación en Lambda | ~1 ms con capa local; latencia de red si va directo | Decenas de microsegundos: escribir en stdout |
-| Piezas extra en Lambda | Capa del collector (arranque en frío, memoria) | Ninguna |
-| Destino caído | Hasta 2 s más por invocación, con `WARN` | No aplica |
-| Histogramas | Completos, con buckets y percentiles | Conjunto estadístico, sin percentiles |
-| Credenciales del backend | En el collector, o en `OTEL_EXPORTER_OTLP_HEADERS` | Las de la propia función (permiso de escribir logs) |
+| Destinations | Anything with OTLP: Grafana, Datadog, Honeycomb, New Relic, Prometheus through a collector, CloudWatch through a collector | CloudWatch only |
+| Where it works | Containers and Lambda | Lambda. In containers it needs the CloudWatch agent |
+| Cost per invocation in Lambda | ~1 ms with a local layer; network latency if sent directly | Tens of microseconds: writing to stdout |
+| Extra pieces in Lambda | Collector layer (cold start, memory) | None |
+| Destination down | Up to 2 s more per invocation, with `WARN` | Not applicable |
+| Histograms | Complete, with buckets and percentiles | Statistic set, without percentiles |
+| Backend credentials | In the collector, or in `OTEL_EXPORTER_OTLP_HEADERS` | The function's own (permission to write logs) |
 
-Recomendación:
+Recommendation:
 
-- **Destino CloudWatch y despliegue en Lambda:** `emf`.
-- **Otro backend, varios a la vez o contenedores:** `otlp` con un collector.
+- **CloudWatch as the destination and Lambda deployment:** `emf`.
+- **Another backend, several at once, or containers:** `otlp` with a collector.
 
-Cambiar de uno a otro solo requiere cambiar las variables de entorno.
+Switching from one to the other only requires changing the environment variables.
 
-### Coste en CloudWatch
+### CloudWatch cost
 
-CloudWatch factura cada **combinación distinta de dimensiones** como una métrica personalizada al mes, independientemente del tráfico. Con EMF se paga además la ingesta de logs. Llegar a CloudWatch por el collector (exportador `awsemf`) genera las mismas métricas facturadas, más el coste de la capa. Precios en la [página de CloudWatch](https://aws.amazon.com/cloudwatch/pricing/).
+CloudWatch bills each **distinct combination of dimensions** as one custom metric per month, regardless of traffic. With EMF, log ingestion is paid as well. Reaching CloudWatch through the collector (`awsemf` exporter) produces the same billed metrics, plus the cost of the layer. Prices on the [CloudWatch page](https://aws.amazon.com/cloudwatch/pricing/).
 
-Para estimar:
+To estimate:
 
-- **Series.** Suma, por métrica, de las combinaciones de atributos que aparecen. `http.server.request.duration` tiene una por cada combinación observada de ruta × método × código de estado; una métrica de negocio, una por valor de sus enums. Suele ser la parte principal de la factura.
-- **Logs.** Unos 700 bytes por documento. En Lambda, el core solo exporta la duración HTTP: una petición escribe normalmente un documento, más uno por cada conjunto de dimensiones de negocio que haya registrado. Son alrededor de 0,7 GB por millón de invocaciones. Fuera de Lambda se añaden las métricas de estado en cada intervalo, no en cada petición.
+- **Series.** The sum, per metric, of the attribute combinations that appear. `http.server.request.duration` has one for each observed combination of route × method × status code; a business metric, one per value of its enums. This is usually the main part of the bill.
+- **Logs.** About 700 bytes per document. In Lambda, the core only exports the HTTP duration: a request normally writes one document, plus one for each business dimension set it recorded. That is about 0.7 GB per million invocations. Outside Lambda, state metrics are added on every interval, not on every request.
 
-Los atributos de recurso nunca son dimensiones: `service.instance.id` y `faas.instance` cambian con cada entorno de Lambda y multiplicarían las métricas facturadas. Si se envía a CloudWatch por el collector, mantener desactivado `resource_to_telemetry_conversion` en su exportador `awsemf` por el mismo motivo.
+Resource attributes are never dimensions: `service.instance.id` and `faas.instance` change with each Lambda environment and would multiply the billed metrics. If sending to CloudWatch through the collector, keep `resource_to_telemetry_conversion` disabled in its `awsemf` exporter for the same reason.
 
-## Impacto en rendimiento
+## Performance impact
 
-Medido en compilación *release* en una máquina de desarrollo; la CPU de Lambda es más lenta, así que conviene multiplicar por un factor pequeño:
+Measured with a *release* build on a development machine; Lambda CPUs are slower, so multiply by a small factor:
 
-| Qué | Coste |
+| What | Cost |
 |---|---|
-| Métricas HTTP de una petición (3 operaciones de instrumento) | ~0,5 µs con `otel`; unos nanosegundos sin la feature |
-| Envío EMF al terminar una invocación | Decenas de µs (~50–60 µs medidos con 5 documentos; normalmente se escribe 1) |
-| Envío OTLP a un collector local | ~1 ms |
-| Crear el exportador OTLP al arrancar (cliente HTTP y TLS) | ~5 ms, una vez por entorno; con EMF no se crea |
-| Binario *stripped* del ejemplo para Lambda | 8,9 MB sin `otel`, 14,0 MB con `otel`. De los ~5 MB añadidos, ~1 MB es el SDK con EMF y ~4 MB el cliente OTLP (HTTP, TLS, protobuf) |
+| HTTP metrics for one request (3 instrument operations) | ~0.5 µs with `otel`; a few nanoseconds without the feature |
+| EMF export at the end of an invocation | Tens of µs (~50–60 µs measured with 5 documents; normally 1 is written) |
+| OTLP export to a local collector | ~1 ms |
+| Creating the OTLP exporter at startup (HTTP client and TLS) | ~5 ms, once per environment; not created with EMF |
+| *Stripped* binary of the Lambda example | 8.9 MB without `otel`, 14.0 MB with `otel`. Of the ~5 MB added, ~1 MB is the SDK with EMF and ~4 MB the OTLP client (HTTP, TLS, protobuf) |
 
-El registro y la exportación no bloquean las peticiones: el registro solo toca memoria, y el envío se hace en un hilo aparte (o, en Lambda, después de responder). El coste relevante es el envío por invocación en Lambda. Con OTLP, además, la capa del collector.
+Recording and export do not block requests: recording only touches memory, and sending happens on a separate thread (or, in Lambda, after responding). The relevant cost is the per-invocation export in Lambda. With OTLP, also the collector layer.
 
-## Probar en local
+## Testing locally
 
-Ejecutar la función con un emulador de Lambda, por ejemplo `cargo lambda watch` (receta completa en el README del repositorio):
+Run the function with a Lambda emulator, for example `cargo lambda watch` (full recipe in the repository README):
 
-- **OTLP:** arrancar un collector en `localhost:4318`, por ejemplo la imagen `otel/opentelemetry-collector` con su exportador `debug`. Cada invocación debe producir un envío justo después de la respuesta, sin esperar a `OTEL_METRIC_EXPORT_INTERVAL`.
-- **EMF:** `OTEL_METRICS_EXPORTER=emf`, sin collector. Tras cada respuesta aparecen en la salida líneas JSON con `"_aws"` como la del ejemplo anterior.
+- **OTLP:** start a collector on `localhost:4318`, for example the `otel/opentelemetry-collector` image with its `debug` exporter. Each invocation should produce an export right after the response, without waiting for `OTEL_METRIC_EXPORT_INTERVAL`.
+- **EMF:** `OTEL_METRICS_EXPORTER=emf`, without a collector. After each response, JSON lines with `"_aws"` like the one in the previous example appear in the output.
 
-## Problemas frecuentes
+## Common problems
 
-| Síntoma | Causa probable |
+| Symptom | Probable cause |
 |---|---|
-| El arranque falla con `OTEL_METRICS_EXPORTER` | Valor distinto de `otlp` o `emf`. Para no exportar, usar `OTEL_SDK_DISABLED=true` |
-| El arranque falla con «namespace» | Con `emf`, `OTEL_SERVICE_NAME` debe ser ASCII imprimible de hasta 255 caracteres |
-| `WARN` «no terminó a tiempo» en Lambda | El destino OTLP no responde en 2 s: revisar la capa o el endpoint |
-| Las líneas EMF están en los logs pero no hay métricas | Fuera de Lambda falta el agente de CloudWatch. En Lambda, buscar un `WARN` del exportador por dimensiones no admitidas |
-| Saltos o reinicios en series acumulativas | Varios procesos sin `service.instance.id` propio. El core lo añade; no sobrescribirlo con un valor fijo en `OTEL_RESOURCE_ATTRIBUTES` |
-| Factura de CloudWatch mayor de lo esperado | Demasiadas combinaciones de dimensiones: revisar atributos con muchos valores posibles o un collector con `resource_to_telemetry_conversion` activado |
+| Startup fails with `OTEL_METRICS_EXPORTER` | A value other than `otlp` or `emf`. To disable export, use `OTEL_SDK_DISABLED=true` |
+| Startup fails with «namespace» | With `emf`, `OTEL_SERVICE_NAME` must be printable ASCII of up to 255 characters |
+| `WARN` «did not finish in time» in Lambda | The OTLP destination does not respond within 2 s: check the layer or the endpoint |
+| EMF lines are in the logs but there are no metrics | Outside Lambda the CloudWatch agent is missing. In Lambda, look for an exporter `WARN` about unsupported dimensions |
+| Jumps or resets in cumulative series | Several processes without their own `service.instance.id`. The core adds it; do not overwrite it with a fixed value in `OTEL_RESOURCE_ATTRIBUTES` |
+| CloudWatch bill higher than expected | Too many dimension combinations: review attributes with many possible values or a collector with `resource_to_telemetry_conversion` enabled |

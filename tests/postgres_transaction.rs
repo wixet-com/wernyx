@@ -1,4 +1,4 @@
-//! Contrato de `wx_api::database::transaction` contra PostgreSQL real.
+//! Contract of `wx_api::database::transaction` against real PostgreSQL.
 //! TEST_DATABASE_URL=postgres://... cargo test -p wx-api postgres_transaction -- --ignored
 
 use std::{
@@ -12,7 +12,7 @@ use tokio::sync::Barrier;
 use tokio_postgres::{NoTls, error::SqlState};
 use wx_api::database::{Isolation, MAX_TRANSACTION_ATTEMPTS, TransactionError, transaction};
 
-/// Provoca un error con el SQLSTATE indicado sin depender de la concurrencia.
+/// Raises an error with the given SQLSTATE without depending on concurrency.
 const RAISE_SERIALIZATION_FAILURE: &str =
     "DO $$ BEGIN RAISE EXCEPTION 'conflicto simulado' USING ERRCODE = '40001'; END $$";
 
@@ -51,21 +51,21 @@ async fn commits_on_ok_and_rolls_back_on_error(pool: &Pool) -> anyhow::Result<()
         })
     })
     .await?;
-    ensure!(inserted == 2 && count(pool).await? == 2, "No confirmó");
+    ensure!(inserted == 2 && count(pool).await? == 2, "Did not commit");
 
     let result: Result<(), TransactionError> =
         transaction(pool, Isolation::ReadCommitted, "c", |tx, name| {
             Box::pin(async move {
                 tx.execute("INSERT INTO items (name) VALUES ($1)", &[&name])
                     .await?;
-                anyhow::bail!("regla incumplida tras la primera escritura")
+                anyhow::bail!("rule broken after the first write")
             })
         })
         .await;
-    ensure!(result.is_err(), "Debía propagar el error");
+    ensure!(result.is_err(), "Should have propagated the error");
     ensure!(
         count(pool).await? == 2,
-        "La primera escritura no se deshizo"
+        "The first write was not rolled back"
     );
     Ok(())
 }
@@ -85,7 +85,7 @@ async fn applies_requested_isolation(pool: &Pool) -> anyhow::Result<()> {
             })
         })
         .await?;
-        ensure!(level == expected, "{isolation:?} aplicó {level}");
+        ensure!(level == expected, "{isolation:?} applied {level}");
     }
     Ok(())
 }
@@ -105,7 +105,7 @@ async fn retries_transient_conflicts_and_gives_up_after_limit(pool: &Pool) -> an
     .await?;
     ensure!(
         attempts.load(Ordering::SeqCst) == 2,
-        "Debía repetir una vez"
+        "Should have retried once"
     );
     let rows: i64 = pool
         .get()
@@ -113,7 +113,7 @@ async fn retries_transient_conflicts_and_gives_up_after_limit(pool: &Pool) -> an
         .query_one("SELECT count(*) FROM items WHERE name = 'reintento'", &[])
         .await?
         .get(0);
-    ensure!(rows == 1, "El intento fallido dejó {rows} filas");
+    ensure!(rows == 1, "The failed attempt left {rows} rows");
 
     let attempts = AtomicU32::new(0);
     let error = transaction(pool, Isolation::Serializable, &attempts, |tx, attempts| {
@@ -128,7 +128,7 @@ async fn retries_transient_conflicts_and_gives_up_after_limit(pool: &Pool) -> an
     ensure!(attempts.load(Ordering::SeqCst) == MAX_TRANSACTION_ATTEMPTS);
     ensure!(
         matches!(error, TransactionError::RetriesExhausted { attempts, .. } if attempts == MAX_TRANSACTION_ATTEMPTS),
-        "Debía indicar que agotó los reintentos: {error:?}"
+        "Should have reported exhausted retries: {error:?}"
     );
     ensure!(sql_state(&error) == Some(&SqlState::T_R_SERIALIZATION_FAILURE));
     Ok(())
@@ -139,9 +139,9 @@ async fn does_not_retry_other_errors(pool: &Pool) -> anyhow::Result<()> {
     let error = transaction(pool, Isolation::Serializable, &attempts, |tx, attempts| {
         Box::pin(async move {
             attempts.fetch_add(1, Ordering::SeqCst);
-            // `name` es UNIQUE: la segunda inserción viola la restricción.
+            // `name` is UNIQUE: the second insert violates the constraint.
             tx.batch_execute(
-                "INSERT INTO items (name) VALUES ('valor-privado'), ('valor-privado')",
+                "INSERT INTO items (name) VALUES ('private-value'), ('private-value')",
             )
             .await?;
             Ok(())
@@ -149,32 +149,35 @@ async fn does_not_retry_other_errors(pool: &Pool) -> anyhow::Result<()> {
     })
     .await
     .unwrap_err();
-    ensure!(attempts.load(Ordering::SeqCst) == 1, "No debía reintentar");
+    ensure!(
+        attempts.load(Ordering::SeqCst) == 1,
+        "Should not have retried"
+    );
     ensure!(
         matches!(error, TransactionError::Failed(_)),
-        "No era un conflicto reintentable: {error:?}"
+        "It was not a retryable conflict: {error:?}"
     );
     ensure!(sql_state(&error) == Some(&SqlState::UNIQUE_VIOLATION));
 
-    // DETAIL de PostgreSQL incluye los valores de la fila (`Key (name)=(valor-privado)`): la descripción
-    // de wx_api conserva SQLSTATE y restricción, pero nunca el valor.
+    // PostgreSQL's DETAIL includes the row values (`Key (name)=(private-value)`): the wx_api
+    // description keeps the SQLSTATE and constraint, but never the value.
     let TransactionError::Failed(source) = error else {
         unreachable!()
     };
     let described = format!("{:?}", wx_api::Error::Application(source));
     ensure!(
         described.contains("23505") && described.contains("items_name_key"),
-        "Debía conservar SQLSTATE y restricción: {described}"
+        "Should have kept SQLSTATE and constraint: {described}"
     );
     ensure!(
-        !described.contains("valor-privado") && !described.contains("DETAIL"),
-        "No debía incluir valores de la fila: {described}"
+        !described.contains("private-value") && !described.contains("DETAIL"),
+        "Should not have included row values: {described}"
     );
     Ok(())
 }
 
-/// Dos transacciones SERIALIZABLE leen el mismo contador y lo incrementan: sin
-/// reintento se perdería una actualización.
+/// Two SERIALIZABLE transactions read the same counter and increment it: without a retry an
+/// update would be lost.
 async fn real_concurrent_conflict_is_retried(pool: &Pool) -> anyhow::Result<()> {
     pool.get()
         .await?
@@ -196,7 +199,7 @@ async fn real_concurrent_conflict_is_retried(pool: &Pool) -> anyhow::Result<()> 
                         .await?
                         .get(0);
                     if first {
-                        // Ambas leen antes de que ninguna escriba.
+                        // Both read before either writes.
                         barrier.wait().await;
                     }
                     tx.execute(
@@ -218,16 +221,13 @@ async fn real_concurrent_conflict_is_retried(pool: &Pool) -> anyhow::Result<()> 
         .query_one("SELECT value FROM counters WHERE id = 1", &[])
         .await?
         .get(0);
-    ensure!(value == 2, "Actualización perdida: {value}");
-    ensure!(
-        attempts.load(Ordering::SeqCst) == 3,
-        "Esperaba un reintento"
-    );
+    ensure!(value == 2, "Lost update: {value}");
+    ensure!(attempts.load(Ordering::SeqCst) == 3, "Expected a retry");
     Ok(())
 }
 
-/// Con un pool de una conexión, una transacción cancelada no puede quedar abierta
-/// ni filtrar sus escrituras a la siguiente petición.
+/// With a single-connection pool, a cancelled transaction cannot stay open or leak its writes
+/// into the next request.
 async fn cancelled_transaction_is_rolled_back_before_reuse(pool: &Pool) -> anyhow::Result<()> {
     let before = count(pool).await?;
     let cancelled = tokio::time::timeout(
@@ -242,7 +242,7 @@ async fn cancelled_transaction_is_rolled_back_before_reuse(pool: &Pool) -> anyho
         }),
     )
     .await;
-    ensure!(cancelled.is_err(), "Debía cancelarse");
+    ensure!(cancelled.is_err(), "Should have been cancelled");
     let client = pool.get().await?;
     let in_transaction: bool = client
         .query_one("SELECT pg_current_xact_id_if_assigned() IS NOT NULL", &[])
@@ -250,12 +250,12 @@ async fn cancelled_transaction_is_rolled_back_before_reuse(pool: &Pool) -> anyho
         .get(0);
     ensure!(
         !in_transaction,
-        "La conexión volvió al pool con la transacción abierta"
+        "The connection went back to the pool with the transaction open"
     );
     drop(client);
     ensure!(
         count(pool).await? == before,
-        "La escritura cancelada persistió"
+        "The cancelled write persisted"
     );
     Ok(())
 }
@@ -278,9 +278,9 @@ async fn isolated_pool(url: &str, schema: &str, max_size: usize) -> anyhow::Resu
 }
 
 #[tokio::test]
-#[ignore = "Requiere TEST_DATABASE_URL de PostgreSQL 18 y permiso CREATE SCHEMA"]
+#[ignore = "Requires TEST_DATABASE_URL of PostgreSQL 18 and the CREATE SCHEMA privilege"]
 async fn postgres_transaction_contract() -> anyhow::Result<()> {
-    let url = std::env::var("TEST_DATABASE_URL").context("Define TEST_DATABASE_URL")?;
+    let url = std::env::var("TEST_DATABASE_URL").context("Set TEST_DATABASE_URL")?;
     let (admin, connection) = tokio_postgres::connect(&url, NoTls).await?;
     let task = tokio::spawn(connection);
     let unique = std::time::SystemTime::now()

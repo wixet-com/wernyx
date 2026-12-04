@@ -1,39 +1,39 @@
-# Servidor MCP
+# MCP server
 
-La feature `mcp` añade un servidor [Model Context Protocol](https://modelcontextprotocol.io) en `/mcp`, dentro de la misma API. Con él, un agente (Claude, ChatGPT, un IDE…) puede llamar a operaciones de la aplicación en nombre de un usuario que ha iniciado sesión. La aplicación solo escribe tools; `wx_api` se encarga del protocolo, del descubrimiento OAuth, de la verificación del token, del usuario y de los errores.
+The `mcp` feature adds a [Model Context Protocol](https://modelcontextprotocol.io) server at `/mcp`, inside the same API. With it, an agent (Claude, ChatGPT, an IDE…) can call application operations on behalf of a signed-in user. The application only writes tools; `wx_api` handles the protocol, OAuth discovery, token verification, the user and errors.
 
-## Modelo de amenazas
+## Threat model
 
-| Riesgo | Defensa en `wx_api` |
+| Risk | Defence in `wx_api` |
 |---|---|
-| Acceso anónimo | Toda petición a `/mcp` exige un token: sin él, `401` con el reto OAuth. No hay métodos públicos ni modo anónimo |
-| Token de otro servicio reutilizado aquí | El token debe tener `aud` igual a `MCP_RESOURCE_URL` (RFC 8707), el mismo `iss` y JWKS que `.auth()` y `typ: at+jwt` |
-| Token de la API REST reutilizado en MCP, o al revés | `MCP_RESOURCE_URL` y `AUTH_AUDIENCE` deben ser distintos: el arranque falla si coinciden. Los tokens de sesión no son `at+jwt` |
-| Token de máquina (`client_credentials`) | Se rechaza: el `sub` debe ser un usuario, nunca el cliente OAuth |
-| Token sin permiso para MCP | `403 insufficient_scope` si falta el scope `mcp:read` |
-| Identidad sin cuenta local | La resuelve el mismo `UserResolver` que la API; sin usuario, `403` |
-| El agente pide datos de otro usuario | La tool recibe el usuario del token, nunca de los argumentos. Los argumentos no admiten campos desconocidos: un `owner_id` inventado es un error |
-| Una web maliciosa llama desde el navegador del usuario | `Origin` ausente o incluido en `CORS_ALLOWED_ORIGINS`; si no, `403`. `Host` debe ser el de `MCP_RESOURCE_URL` (DNS rebinding) |
-| Entrada maliciosa o enorme | Cuerpo máximo de 1 MiB, esquema sin propiedades adicionales, validación con `validator` antes de la tool |
-| Fuga de detalles en errores | Mismos códigos que la API (`not_found`, `validation_error`…), sin valores recibidos ni causas internas |
-| Escrituras no deseadas | Solo existen tools de lectura (`Tool::read_only`), anotadas como tales |
+| Anonymous access | Every request to `/mcp` requires a token: without one, `401` with the OAuth challenge. There are no public methods and no anonymous mode |
+| A token from another service reused here | The token must have `aud` equal to `MCP_RESOURCE_URL` (RFC 8707), the same `iss` and JWKS as `.auth()`, and `typ: at+jwt` |
+| A REST API token reused in MCP, or the other way round | `MCP_RESOURCE_URL` and `AUTH_AUDIENCE` must be different: startup fails if they match. Session tokens are not `at+jwt` |
+| Machine token (`client_credentials`) | Rejected: `sub` must be a user, never the OAuth client |
+| Token without permission for MCP | `403 insufficient_scope` if the `mcp:read` scope is missing |
+| Identity without a local account | Resolved by the same `UserResolver` as the API; without a user, `403` |
+| The agent asks for another user's data | The tool receives the user from the token, never from the arguments. Arguments do not accept unknown fields: an invented `owner_id` is an error |
+| A malicious website calls from the user's browser | `Origin` absent or included in `CORS_ALLOWED_ORIGINS`; otherwise, `403`. `Host` must be that of `MCP_RESOURCE_URL` (DNS rebinding) |
+| Malicious or huge input | Maximum body of 1 MiB, schema without additional properties, validation with `validator` before the tool |
+| Leaking details in errors | Same codes as the API (`not_found`, `validation_error`…), without received values or internal causes |
+| Unwanted writes | Only read tools exist (`Tool::read_only`), annotated as such |
 
-El modelo puede equivocarse o ser manipulado por el contenido que lee (*prompt injection*). Por eso la seguridad no depende de lo que el modelo decida: cada tool solo puede ver lo que el usuario del token ya podría ver en la API.
+The model can make mistakes or be manipulated by the content it reads (*prompt injection*). That is why security does not depend on what the model decides: each tool can only see what the token's user could already see in the API.
 
-## Diseño de tools
+## Tool design
 
-Una tool es una tarea completa y útil para un agente, no un endpoint. No conviene exponer la API REST tal cual: el agente necesita pocas operaciones, con nombres y descripciones claros, que devuelvan lo necesario para decidir.
+A tool is a complete, useful task for an agent, not an endpoint. Exposing the REST API as is is not a good idea: the agent needs few operations, with clear names and descriptions, that return what it needs to decide.
 
-- Pocas tools: típicamente «buscar/filtrar» y «obtener detalle» por recurso. Una tool por endpoint satura al modelo y le hace elegir mal.
-- La descripción explica qué hace, qué devuelve y cuándo usarla. Es lo que lee el modelo.
-- Cada tool llama a un método de `UseCases`, igual que un handler: misma autorización y reglas de negocio. Nunca toca el repositorio.
-- El propietario sale siempre del usuario (`Arc<U>`), nunca de la entrada.
-- La entrada es un struct con `#[serde(deny_unknown_fields)]`, `JsonSchema` y `Validate`, normalizado al deserializar, como un DTO HTTP. Sin entrada, [`NoInput`](crate::mcp::NoInput).
-- La salida es un objeto JSON (`Serialize` + `JsonSchema`); un listado se envuelve en un struct con `items`. Puede reutilizar el modelo de la API si coincide deliberadamente.
-- Los errores son `ApplicationError`, que llegan al agente con el mismo `code` que la API.
+- Few tools: typically «search/filter» and «get detail» per resource. One tool per endpoint overwhelms the model and makes it choose badly.
+- The description explains what it does, what it returns and when to use it. It is what the model reads.
+- Each tool calls a `UseCases` method, like a handler: same authorization and business rules. It never touches the repository.
+- The owner always comes from the user (`Arc<U>`), never from the input.
+- The input is a struct with `#[serde(deny_unknown_fields)]`, `JsonSchema` and `Validate`, normalized on deserialization, like an HTTP DTO. Without input, [`NoInput`](crate::mcp::NoInput).
+- The output is a JSON object (`Serialize` + `JsonSchema`); a list is wrapped in a struct with `items`. It can reuse the API model if it matches deliberately.
+- Errors are `ApplicationError`, which reach the agent with the same `code` as the API.
 
 ```rust,ignore
-// features/whoami.rs: como un handler, pero recibe el usuario y la entrada ya validados.
+// features/whoami.rs: like a handler, but receives the user and the input already validated.
 pub async fn tool<R: UserRepository>(
     use_cases: UseCases<R>,
     user: Arc<AppUser>,
@@ -42,23 +42,23 @@ pub async fn tool<R: UserRepository>(
     Ok(use_cases.me((*user).clone()))
 }
 
-// <módulo>/mcp.rs: compone las tools del módulo, como router.rs compone los handlers.
+// <module>/mcp.rs: composes the module's tools, as router.rs composes the handlers.
 pub fn tools<R: UserRepository>(repository: R, signer: CursorSigner) -> Tools<AppUser> {
     Tools::new().tool(
         Tool::read_only(
             "whoami",
-            "Devuelve el usuario autenticado en esta aplicación: id, email y nombre.",
+            "Returns the authenticated user in this application: id, email, and name.",
             UseCases::new(repository, signer),
             features::whoami::tool::<R>,
         )
-        .title("Quién soy"),
+        .title("Who am I"),
     )
 }
 ```
 
-`Tools::merge` une las de varios módulos. Al construir el servidor se comprueba cada tool: nombre `snake_case` de 1 a 64 caracteres, único; descripción no vacía; entrada con `additionalProperties: false`; salida de tipo objeto. Un fallo impide el arranque.
+`Tools::merge` combines those of several modules. When the server is built, each tool is checked: a unique `snake_case` name of 1 to 64 characters; a non-empty description; input with `additionalProperties: false`; output of object type. A failure prevents startup.
 
-## Composición
+## Composition
 
 ```rust,ignore
 // main
@@ -74,57 +74,57 @@ let mcp = resources
 Ok(Application::new(router, openapi).with_mcp(mcp))
 ```
 
-`.mcp()` solo puede declararse después de `.auth()`: reutiliza su emisor y su JWKS (una sola descarga y caché compartida), así que el mismo usuario de Better Auth es el mismo usuario local en la API y en MCP. `Resources::mcp` recibe el mismo resolver que `auth_service`. `McpServer::instructions` añade indicaciones generales para el modelo.
+`.mcp()` can only be declared after `.auth()`: it reuses its issuer and its JWKS (a single download and a shared cache), so the same Better Auth user is the same local user in the API and in MCP. `Resources::mcp` receives the same resolver as `auth_service`. `McpServer::instructions` adds general instructions for the model.
 
-## Configuración
+## Configuration
 
-| Variable | Valor |
+| Variable | Value |
 |---|---|
-| `MCP_RESOURCE_URL` | Obligatoria con `.mcp()`. URL pública exacta del endpoint, en forma canónica: `https://<host>/mcp` (`http` solo en `localhost`/loopback), host en minúsculas, sin puerto predeterminado, barra final, usuario, query ni fragmento. Es la audiencia (`aud`) de los tokens y debe ser distinta de `AUTH_AUDIENCE` |
-| `CORS_ALLOWED_ORIGINS` | Los mismos orígenes permiten llamar a `/mcp` desde un navegador. Sin definir, solo clientes que no son navegadores |
+| `MCP_RESOURCE_URL` | Required with `.mcp()`. Exact public URL of the endpoint, in canonical form: `https://<host>/mcp` (`http` only on `localhost`/loopback), lowercase host, no default port, trailing slash, user, query or fragment. It is the audience (`aud`) of the tokens and must be different from `AUTH_AUDIENCE` |
+| `CORS_ALLOWED_ORIGINS` | The same origins are allowed to call `/mcp` from a browser. If unset, only clients that are not browsers |
 
-Requiere un verificador JWT (`auth-jwt`, `auth-better-auth-jwt` o `auth-cognito`). La feature `mcp` no lo activa por sí misma, para no cambiar los providers compilados.
+Requires a JWT verifier (`auth-jwt`, `auth-better-auth-jwt` or `auth-cognito`). The `mcp` feature does not enable one by itself, so as not to change the compiled providers.
 
-Endpoints que añade:
+Endpoints it adds:
 
-| Ruta | Función |
+| Route | Purpose |
 |---|---|
-| `POST /mcp` | JSON-RPC de MCP. Sin sesiones ni SSE: cada petición es independiente y recibe JSON, también en Lambda. Admite el protocolo 2026-07-28 (sin `initialize`, con `server/discover`) y los anteriores con `initialize` |
-| `GET /.well-known/oauth-protected-resource/mcp` | Metadatos del recurso protegido (RFC 9728): `resource`, `authorization_servers` (el `AUTH_ISSUER`), `scopes_supported: ["mcp:read"]`. Públicos |
-| `GET /.well-known/oauth-protected-resource` | Los mismos, para clientes que no añaden la ruta |
+| `POST /mcp` | MCP JSON-RPC. No sessions or SSE: each request is independent and receives JSON, also in Lambda. Supports protocol 2026-07-28 (without `initialize`, with `server/discover`) and earlier ones with `initialize` |
+| `GET /.well-known/oauth-protected-resource/mcp` | Protected resource metadata (RFC 9728): `resource`, `authorization_servers` (the `AUTH_ISSUER`), `scopes_supported: ["mcp:read"]`. Public |
+| `GET /.well-known/oauth-protected-resource` | The same, for clients that do not append the path |
 
-## Flujo de autorización
+## Authorization flow
 
-1. El cliente llama a `/mcp` sin token y recibe `401` con `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/mcp", scope="mcp:read"`.
-2. Lee los metadatos, descubre el servidor de autorización (`AUTH_ISSUER`) y sus endpoints (RFC 8414).
-3. Se identifica como cliente OAuth (Client ID Metadata Document o registro previo) y abre el navegador: el usuario inicia sesión y consiente.
-4. Obtiene un access token con PKCE y `resource=<MCP_RESOURCE_URL>`: JWT `at+jwt` con `aud` igual al recurso, `scope` con `mcp:read` y `sub` del usuario.
-5. Repite la llamada con `Authorization: Bearer <token>`. `wx_api` verifica el token, hidrata el usuario y ejecuta la tool.
+1. The client calls `/mcp` without a token and receives `401` with `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/mcp", scope="mcp:read"`.
+2. It reads the metadata and discovers the authorization server (`AUTH_ISSUER`) and its endpoints (RFC 8414).
+3. It identifies itself as an OAuth client (Client ID Metadata Document or prior registration) and opens the browser: the user signs in and consents.
+4. It obtains an access token with PKCE and `resource=<MCP_RESOURCE_URL>`: an `at+jwt` JWT with `aud` equal to the resource, `scope` with `mcp:read` and the user's `sub`.
+5. It repeats the call with `Authorization: Bearer <token>`. `wx_api` verifies the token, hydrates the user and runs the tool.
 
-Las respuestas de error de autorización son JSON con el formato común: `401 unauthorized` (con `error="invalid_token"` en el reto si había token), `403 insufficient_scope`, `403 forbidden` (sin usuario local), `403 host_not_allowed`, `403 origin_not_allowed` y `503` si el JWKS no está disponible.
+Authorization error responses are JSON in the common format: `401 unauthorized` (with `error="invalid_token"` in the challenge if there was a token), `403 insufficient_scope`, `403 forbidden` (no local user), `403 host_not_allowed`, `403 origin_not_allowed` and `503` if the JWKS is unavailable.
 
-## Servidor de autorización con Better Auth
+## Authorization server with Better Auth
 
-Better Auth actúa como servidor OAuth 2.1 con `@better-auth/oauth-provider`. Esta configuración se ha probado de extremo a extremo con la versión 1.7.29: descubrimiento, registro, login, consentimiento, PKCE, token, `tools/call` y rechazos.
+Better Auth acts as an OAuth 2.1 server with `@better-auth/oauth-provider`. This configuration has been tested end to end with version 1.7.29: discovery, registration, login, consent, PKCE, token, `tools/call` and rejections.
 
-- Plugins `jwt()` y `oauthProvider()`, más `cimd()` (`@better-auth/cimd`, perfil `mcp-2026-07-28`) para que los clientes MCP se identifiquen con la URL de su documento de metadatos, sin registro dinámico abierto. En Node, `fetchClientMetadataResource` de `@better-auth/cimd/node` (incluye protección SSRF) e `isMetadataDocumentUrlAllowed` como lista de hosts permitidos.
-- `jwt({ jwt: { issuer } })` explícito, igual a `AUTH_ISSUER`: así los JWT de sesión y los access tokens OAuth comparten emisor y JWKS, y el mismo `sub` es el mismo usuario local.
-- `MCP_RESOURCE_URL` en `resources` del proveedor (sustituye a `validAudiences`, eliminado en 1.7) y en `clientRegistrationDefaultResources`. El access token solo es JWT si la petición lleva `resource` y el plugin `jwt` está activo; si no, es opaco y `wx_api` lo rechaza.
-- Scope `mcp:read` en `scopes`, permitido para ese recurso.
-- `customAccessTokenClaims` con `name` y `email` del usuario: el access token no los incluye por defecto y sin ellos una identidad nueva no puede darse de alta desde MCP (una ya vinculada sí funciona).
-- `loginPage` y `consentPage`: páginas propias. Better Auth las abre con la petición de autorización firmada en la query (`sig`). La de login llama a `POST /sign-in/email` con `oauth_query` igual a esa query, y la de consentimiento a `POST /oauth2/consent` con `accept` y `oauth_query`. Ambas responden `{ redirect, url }` para continuar el flujo. Servirlas con `frame-ancestors 'none'` para evitar el *clickjacking* del consentimiento.
-- `clientRegistrationDefaultApplicationType: "infer"` si se admite registro dinámico: los clientes MCP nativos con callback en loopback (`http://127.0.0.1:<puerto>`) no envían `application_type` y, con el valor por defecto (`web`), se rechazan.
-- `grantTypes: ["authorization_code", "refresh_token"]`, sin `client_credentials`.
-- Metadatos RFC 8414: los clientes los piden en `<origen del issuer>/.well-known/oauth-authorization-server` más la ruta del issuer, si la tiene (con issuer `https://auth.example.com/api/auth`, en `https://auth.example.com/.well-known/oauth-authorization-server/api/auth`). Esa ruta queda fuera del `basePath` del handler de Better Auth: montarla con `oauthProviderAuthServerMetadata`, y `/.well-known/openid-configuration` con `oauthProviderOpenIdConfigMetadata`.
-- No activar `allowUnauthenticatedClientRegistration` fuera de local: cualquiera podría registrar clientes (aunque cada token siga exigiendo login y consentimiento).
-- CORS sin credenciales y desde cualquier origen solo en los endpoints para clientes OAuth (`token`, `register`, `revoke`, JWKS y metadatos), por si el cliente MCP se ejecuta en un navegador.
-- Las claves del plugin `jwt` determinan el algoritmo: con EdDSA (por defecto) sirve `AUTH_PROVIDER=better-auth-jwt`; con RS256, `AUTH_PROVIDER=jwt` y `AUTH_JWT_ALGORITHM=RS256`.
+- The `jwt()` and `oauthProvider()` plugins, plus `cimd()` (`@better-auth/cimd`, profile `mcp-2026-07-28`) so that MCP clients identify themselves with the URL of their metadata document, without open dynamic registration. In Node, `fetchClientMetadataResource` from `@better-auth/cimd/node` (includes SSRF protection) and `isMetadataDocumentUrlAllowed` as the list of allowed hosts.
+- An explicit `jwt({ jwt: { issuer } })`, equal to `AUTH_ISSUER`: that way session JWTs and OAuth access tokens share issuer and JWKS, and the same `sub` is the same local user.
+- `MCP_RESOURCE_URL` in the provider's `resources` (replaces `validAudiences`, removed in 1.7) and in `clientRegistrationDefaultResources`. The access token is only a JWT if the request carries `resource` and the `jwt` plugin is active; otherwise it is opaque and `wx_api` rejects it.
+- The `mcp:read` scope in `scopes`, allowed for that resource.
+- `customAccessTokenClaims` with the user's `name` and `email`: the access token does not include them by default, and without them a new identity cannot sign up from MCP (an already linked one works).
+- `loginPage` and `consentPage`: custom pages. Better Auth opens them with the signed authorization request in the query (`sig`). The login page calls `POST /sign-in/email` with `oauth_query` equal to that query, and the consent page calls `POST /oauth2/consent` with `accept` and `oauth_query`. Both respond `{ redirect, url }` to continue the flow. Serve them with `frame-ancestors 'none'` to prevent *clickjacking* of the consent.
+- `clientRegistrationDefaultApplicationType: "infer"` if dynamic registration is allowed: native MCP clients with a loopback callback (`http://127.0.0.1:<port>`) do not send `application_type` and, with the default value (`web`), are rejected.
+- `grantTypes: ["authorization_code", "refresh_token"]`, without `client_credentials`.
+- RFC 8414 metadata: clients request it at `<issuer origin>/.well-known/oauth-authorization-server` plus the issuer path, if it has one (with issuer `https://auth.example.com/api/auth`, at `https://auth.example.com/.well-known/oauth-authorization-server/api/auth`). That path is outside the `basePath` of the Better Auth handler: mount it with `oauthProviderAuthServerMetadata`, and `/.well-known/openid-configuration` with `oauthProviderOpenIdConfigMetadata`.
+- Do not enable `allowUnauthenticatedClientRegistration` outside local development: anyone could register clients (although each token still requires login and consent).
+- CORS without credentials and from any origin only on the endpoints for OAuth clients (`token`, `register`, `revoke`, JWKS and metadata), in case the MCP client runs in a browser.
+- The `jwt` plugin keys determine the algorithm: with EdDSA (the default) use `AUTH_PROVIDER=better-auth-jwt`; with RS256, `AUTH_PROVIDER=jwt` and `AUTH_JWT_ALGORITHM=RS256`.
 
-Con Cognito, los clientes deben registrarse previamente y las *resource indicators* dependen del plan de Managed Login; comprobar que el `aud` del access token es el recurso antes de usarlo.
+With Cognito, clients must be registered beforehand and *resource indicators* depend on the Managed Login plan; check that the `aud` of the access token is the resource before using it.
 
-## Pruebas
+## Testing
 
-[`mcp::testing`](crate::mcp::testing) (features `mcp` y `test-util`) prueba las tools a través del servidor completo, sustituyendo solo la verificación del token: autorización, rmcp, validación y traducción de errores son las de producción.
+[`mcp::testing`](crate::mcp::testing) (features `mcp` and `test-util`) tests tools through the full server, replacing only token verification: authorization, rmcp, validation and error translation are the production ones.
 
 ```rust,ignore
 let client = McpTestClient::authenticated(user, users::mcp::tools(repository, signer));
@@ -133,10 +133,10 @@ assert!(!output.is_error);
 assert_eq!(output.content["id"], json!(user_id));
 ```
 
-Por cada tool, probar el resultado con el usuario del token, que los argumentos no pueden elegir otro propietario (campo desconocido → `invalid_arguments`) y los errores de validación y de negocio. `McpTestClient::unlinked` y `testing::request` cubren los rechazos de autorización.
+For each tool, test the result with the token's user, that the arguments cannot choose another owner (unknown field → `invalid_arguments`), and the validation and business errors. `McpTestClient::unlinked` and `testing::request` cover authorization rejections.
 
-Para una prueba manual contra el emisor real, MCP Inspector (`npx @modelcontextprotocol/inspector`) con la URL de `MCP_RESOURCE_URL` sigue el flujo OAuth completo.
+For a manual test against the real issuer, MCP Inspector (`npx @modelcontextprotocol/inspector`) with the `MCP_RESOURCE_URL` URL follows the full OAuth flow.
 
-## Métricas
+## Metrics
 
-El núcleo registra `mcp.server.operation.duration` (histograma, segundos; convenciones semánticas de OpenTelemetry para MCP) por cada `tools/call` de una tool registrada, con `mcp.method.name="tools/call"`, `gen_ai.tool.name` y, si falla, `error.type` (`invalid_arguments`, `validation_error`, `not_found`, `forbidden`, `conflict`, `invalid_cursor`, `service_unavailable`, `internal_error`). Una tool desconocida no se registra: su nombre lo elige el cliente. Las peticiones a `/mcp` aparecen además en las métricas HTTP. Ver [`guides::metrics`](crate::guides::metrics).
+The core records `mcp.server.operation.duration` (histogram, seconds; OpenTelemetry semantic conventions for MCP) for each `tools/call` of a registered tool, with `mcp.method.name="tools/call"`, `gen_ai.tool.name` and, if it fails, `error.type` (`invalid_arguments`, `validation_error`, `not_found`, `forbidden`, `conflict`, `invalid_cursor`, `service_unavailable`, `internal_error`). An unknown tool is not recorded: its name is chosen by the client. Requests to `/mcp` also appear in the HTTP metrics. See [`guides::metrics`](crate::guides::metrics).

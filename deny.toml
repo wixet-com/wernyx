@@ -1,0 +1,20 @@
+# cargo-deny configuration: `just deny` locally and the `deny` job in CI.
+# Advisories use the defaults: RustSec vulnerabilities, unmaintained and yanked crates.
+
+[licenses]
+# Permissive licenses that allow using and redistributing the project, also inside
+# proprietary products, under its own `MIT OR Apache-2.0`. A new dependency with another
+# license fails the check: review it before adding it here.
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.93
+
+# Crates of this workspace with `publish = false` are not checked.
+[licenses.private]
+ignore = true

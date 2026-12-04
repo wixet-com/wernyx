@@ -1,94 +1,96 @@
-# Métricas OpenTelemetry
+# OpenTelemetry metrics
 
-El core depende siempre de la **API** de OpenTelemetry y registra métricas HTTP y del pool de PostgreSQL. Sin un proveedor instalado, los instrumentos no hacen nada. La feature `otel` añade el SDK y dos exportadores, OTLP y CloudWatch EMF; [`run`](crate::run) configura el elegido y lo instala como proveedor global. Las métricas de la aplicación no cambian con el exportador: se elige solo por configuración.
+The core always depends on the OpenTelemetry **API** and records HTTP and PostgreSQL pool metrics. Without an installed provider, the instruments do nothing. The `otel` feature adds the SDK and two exporters, OTLP and CloudWatch EMF; [`run`](crate::run) configures the selected one and installs it as the global provider. Application metrics do not change with the exporter: it is selected by configuration only.
 
-## Activación
+## Activation
 
-Compilar con `--features otel` y definir:
+Build with `--features otel` and set:
 
-| Variable | Uso |
+| Variable | Use |
 |---|---|
-| `OTEL_SERVICE_NAME` | Obligatoria con `otel`; sin ella, el arranque falla en lugar de publicar `unknown_service`. Con EMF es además el namespace de CloudWatch (hasta 255 caracteres ASCII imprimibles) |
-| `OTEL_METRICS_EXPORTER` | `otlp` (por defecto) o `emf`; ver [`guides::metrics_export`](crate::guides::metrics_export). Otro valor o una lista detienen el arranque |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Solo OTLP. Base del collector OTLP/HTTP; `http://localhost:4318` por defecto. Se añade `/v1/metrics` |
-| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | Solo OTLP. URL completa para métricas, si difiere de la base |
-| `OTEL_EXPORTER_OTLP_HEADERS` | Solo OTLP. Cabeceras del backend, p. ej. claves de API. No se registran |
-| `OTEL_EXPORTER_OTLP_TIMEOUT` | Solo OTLP. Tiempo máximo por exportación, en milisegundos |
-| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | Solo OTLP. `cumulative` (por defecto) o `delta`; ver [`guides::metrics_export`](crate::guides::metrics_export). EMF usa siempre `delta` |
-| `OTEL_METRIC_EXPORT_INTERVAL` | Intervalo de exportación en milisegundos; 60 000 por defecto |
-| `OTEL_RESOURCE_ATTRIBUTES` | Atributos del recurso, p. ej. `service.version=1.4.0,deployment.environment.name=prod`. Lo declarado aquí prevalece sobre los atributos que añade el core |
-| `OTEL_SDK_DISABLED` | `true` desactiva las métricas sin recompilar; solo admite `true` o `false` |
+| `OTEL_SERVICE_NAME` | Required with `otel`; without it, startup fails instead of publishing `unknown_service`. With EMF it is also the CloudWatch namespace (up to 255 printable ASCII characters) |
+| `OTEL_METRICS_EXPORTER` | `otlp` (default) or `emf`; see [`guides::metrics_export`](crate::guides::metrics_export). Any other value or a list stops startup |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP only. Base URL of the OTLP/HTTP collector; `http://localhost:4318` by default. `/v1/metrics` is appended |
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | OTLP only. Full URL for metrics, if it differs from the base |
+| `OTEL_EXPORTER_OTLP_HEADERS` | OTLP only. Backend headers, e.g. API keys. Not logged |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | OTLP only. Maximum time per export, in milliseconds |
+| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | OTLP only. `cumulative` (default) or `delta`; see [`guides::metrics_export`](crate::guides::metrics_export). EMF always uses `delta` |
+| `OTEL_METRIC_EXPORT_INTERVAL` | Export interval in milliseconds; 60 000 by default |
+| `OTEL_RESOURCE_ATTRIBUTES` | Resource attributes, e.g. `service.version=1.4.0,deployment.environment.name=prod`. Values declared here take precedence over the attributes the core adds |
+| `OTEL_SDK_DISABLED` | `true` disables metrics, and traces too, without rebuilding; only `true` or `false` are accepted |
 
-Los errores de exportación no detienen la API: el SDK los registra mediante `tracing` (target `opentelemetry*`). Durante la parada ordenada se exportan las métricas pendientes, con un límite de 5 s.
+Traces are enabled separately, with `OTEL_TRACES_EXPORTER`; see [`guides::traces`](crate::guides::traces).
 
-El recurso incluye siempre `service.instance.id`, un UUID distinto por proceso. Cada contenedor o entorno de Lambda acumula sus propios contadores: sin ese identificador, varios procesos escribirían en la misma serie y el backend vería saltos y reinicios.
+Export errors do not stop the API: the SDK logs them through `tracing` (target `opentelemetry*`). During graceful shutdown, pending metrics are exported, with a 5 s limit.
 
-## Exportación
+The resource always includes `service.instance.id`, a different UUID per process. Each container or Lambda environment accumulates its own counters: without that identifier, several processes would write to the same series and the backend would see jumps and resets.
 
-Cómo viaja una medición hasta el backend, las diferencias entre OTLP y CloudWatch EMF, la exportación por invocación en Lambda, la temporalidad, el coste en CloudWatch y el impacto en rendimiento: [`guides::metrics_export`](crate::guides::metrics_export).
+## Export
 
-En resumen: con destino CloudWatch y despliegue en Lambda, `OTEL_METRICS_EXPORTER=emf`; con otro backend o en contenedores, `otlp` con un collector. En Lambda, ambos exportan al terminar cada invocación, después de entregar la respuesta.
+How a measurement travels to the backend, the differences between OTLP and CloudWatch EMF, per-invocation export in Lambda, temporality, CloudWatch cost and performance impact: [`guides::metrics_export`](crate::guides::metrics_export).
 
-## Métricas del core
+In short: for CloudWatch as the destination and Lambda deployments, `OTEL_METRICS_EXPORTER=emf`; for another backend or containers, `otlp` with a collector. In Lambda, both export at the end of each invocation, after delivering the response.
 
-Siguen las convenciones semánticas de OpenTelemetry:
+## Core metrics
 
-| Métrica | Tipo | Atributos |
+They follow the OpenTelemetry semantic conventions:
+
+| Metric | Type | Attributes |
 |---|---|---|
-| `http.server.request.duration` (s) | Histograma | `http.request.method`, `http.route`, `http.response.status_code`, `url.scheme`, `error.type` en `5xx` |
+| `http.server.request.duration` (s) | Histogram | `http.request.method`, `http.route`, `http.response.status_code`, `url.scheme`, `error.type` on `5xx` |
 | `http.server.active_requests` | UpDownCounter | `http.request.method`, `url.scheme` |
-| `db.client.connection.count` | UpDownCounter observable | `db.client.connection.state` (`idle`/`used`), `db.client.connection.pool.name` |
-| `db.client.connection.max` | UpDownCounter observable | `db.client.connection.pool.name` |
-| `db.client.connection.pending_requests` | UpDownCounter observable | `db.client.connection.pool.name` |
-| `mcp.server.operation.duration` (s) | Histograma | Solo con `.mcp()`: `mcp.method.name` (`tools/call`), `gen_ai.tool.name` (una tool registrada), `error.type` si falla (`invalid_arguments`, `validation_error`, `not_found`, `forbidden`, `conflict`, `invalid_cursor`, `service_unavailable`, `internal_error`) |
+| `db.client.connection.count` | Observable UpDownCounter | `db.client.connection.state` (`idle`/`used`), `db.client.connection.pool.name` |
+| `db.client.connection.max` | Observable UpDownCounter | `db.client.connection.pool.name` |
+| `db.client.connection.pending_requests` | Observable UpDownCounter | `db.client.connection.pool.name` |
+| `mcp.server.operation.duration` (s) | Histogram | Only with `.mcp()`: `mcp.method.name` (`tools/call`), `gen_ai.tool.name` (a registered tool), `error.type` on failure (`invalid_arguments`, `validation_error`, `not_found`, `forbidden`, `conflict`, `invalid_cursor`, `service_unavailable`, `internal_error`) |
 
-- `http.route` es la plantilla de Axum (`/users/{id}`), nunca la ruta concreta. Las rutas desconocidas (`404` sin plantilla) omiten el atributo.
-- Los métodos no estándar se agrupan como `_OTHER`.
-- Las métricas incluyen los `500` por pánico y los `503` por límite de tiempo. Una petición cancelada por el cliente deja de contar como activa, pero no registra duración.
-- Las sondas `/health` y los preflight CORS no se miden.
-- Cada llamada a una tool MCP cuenta en `http.server.request.duration` (`POST /mcp`) y en `mcp.server.operation.duration`, que distingue la tool y el resultado de negocio: un error de una tool responde HTTP `200` con `isError`. Las tools desconocidas no se registran, porque su nombre lo elige el cliente.
-- Los buckets del histograma son los recomendados: 5 ms a 10 s.
-- En el runtime Lambda solo se registra `http.server.request.duration`. Las métricas de estado (peticiones en curso y pool) no aportan en Lambda: el envío ocurre después de responder, cuando no hay peticiones en curso, y cada entorno tiene un pool propio de vida corta. Solo añadirían líneas de log y métricas facturadas en cada invocación.
+- `http.route` is the Axum template (`/users/{id}`), never the concrete path. Unknown routes (`404` without a template) omit the attribute.
+- Non-standard methods are grouped as `_OTHER`.
+- Metrics include `500` responses from panics and `503` responses from timeouts. A request cancelled by the client stops counting as active, but records no duration.
+- `/health` probes and CORS preflight requests are not measured.
+- Each MCP tool call counts in `http.server.request.duration` (`POST /mcp`) and in `mcp.server.operation.duration`, which distinguishes the tool and the business result: a tool error responds HTTP `200` with `isError`. Unknown tools are not recorded, because the client chooses their name.
+- The histogram buckets are the recommended ones: 5 ms to 10 s.
+- In the Lambda runtime only `http.server.request.duration` is recorded. State metrics (in-flight requests and pool) add nothing in Lambda: export happens after responding, when there are no requests in flight, and each environment has its own short-lived pool. They would only add log lines and billed metrics on every invocation.
 
-## Métricas de negocio
+## Business metrics
 
-Las métricas del core ya cubren tráfico, latencia y errores de **todas** las rutas. Una métrica de negocio solo se añade cuando aporta algo que esas no muestran. Seguir estas reglas sin reinterpretarlas.
+Core metrics already cover traffic, latency and errors for **all** routes. A business metric is added only when it shows something those do not. Follow these rules without reinterpreting them.
 
-### Cuándo añadir una
+### When to add one
 
-Aplicar la primera fila que encaje:
+Apply the first row that fits:
 
-| Situación | Decisión | Ejemplo |
+| Situation | Decision | Example |
 |---|---|---|
-| El hecho equivale a una ruta y un código HTTP | **No añadir**: ya es `http.server.request.duration` con `http.route` y `http.response.status_code` | Producto creado = `POST /products` con `201` |
-| El hecho ocurre sin ruta propia, dentro de otra operación | **Añadir siempre** un contador | Alta automática en el primer acceso (`users.provisioned`), reintento, uso de un proveedor alternativo |
-| Una regla de negocio rechaza por motivos distintos que comparten código HTTP | Añadir **solo si la tarea lo pide**: contador con el motivo como atributo | `orders.rejected` con `orders.rejection_reason` |
-| Magnitud de negocio de una operación confirmada | Añadir **solo si la tarea lo pide**: histograma | Artículos por pedido (`orders.items`) |
-| Estado actual: totales, stock, pendientes | **No añadir**: se consulta en SQL o BI. Nunca instrumentos observables que consulten la base | Número de usuarios |
-| Duración de un paso interno: una consulta, una llamada externa | **No añadir**: corresponde a trazas | Tiempo de una consulta |
-| Importes monetarios | **Detenerse y acordar** moneda, unidad y precisión | Facturación |
+| The fact is equivalent to a route and an HTTP status | **Do not add**: it is already `http.server.request.duration` with `http.route` and `http.response.status_code` | Product created = `POST /products` with `201` |
+| The fact happens without its own route, inside another operation | **Always add** a counter | Automatic sign-up on first access (`users.provisioned`), retry, use of a fallback provider |
+| A business rule rejects for different reasons that share an HTTP status | Add **only if the task asks for it**: counter with the reason as an attribute | `orders.rejected` with `orders.rejection_reason` |
+| Business magnitude of a confirmed operation | Add **only if the task asks for it**: histogram | Items per order (`orders.items`) |
+| Current state: totals, stock, pending items | **Do not add**: query it in SQL or BI. Never observable instruments that query the database | Number of users |
+| Duration of an internal step: a query, an external call | **Do not add**: that belongs to traces | Time of a query |
+| Monetary amounts | **Stop and agree** on currency, unit and precision | Billing |
 
-### Convenciones fijas
+### Fixed conventions
 
-| Elemento | Regla |
+| Element | Rule |
 |---|---|
-| Struct | `<Módulo>Metrics` en `src/modules/<módulo>/application/metrics.rs`. Solo si el hecho lo conoce un adaptador sin caso de uso (p. ej. un `UserResolver`), en `infrastructure/metrics.rs`. Se reexporta desde el `mod.rs` de su capa |
-| Constructor | `new(meter: &Meter)` crea todos los instrumentos. Deriva `Clone` |
-| Meter | `wx_api::metrics::meter("<módulo>")`, creado en `build_app` y pasado al constructor de quien registra (`router` → `UseCases::new`, o el adaptador) |
-| Métodos | Uno por hecho, con nombre del hecho (`rejected`, `confirmed`). Reciben enums o números, nunca `&str`, `String` ni `KeyValue`: los atributos se construyen dentro |
-| Nombre de contador | `<módulo>.<hecho en participio>`: `users.provisioned`, `orders.rejected` |
-| Nombre de histograma | `<módulo>.<magnitud>`: `orders.items` |
-| Unidad | Recuentos: `{<entidad en singular>}` (`{user}`, `{order}`, `{item}`). Magnitudes: UCUM (`s`, `By`) |
-| Tipo | `u64_counter` para hechos; `u64_histogram` para cantidades enteras y `f64_histogram` para continuas, siempre con `with_boundaries` explícitos |
-| Atributos | Como máximo dos. Clave `<módulo>.<atributo>`; valor de un enum cerrado con `as_str()`. Nunca IDs, emails, textos recibidos ni mensajes de error |
-| Descripción | Una frase en español con `with_description` |
-| Momento | Después de que el repositorio confirme el resultado. Nunca antes de escribir ni dentro del cuerpo de `database::transaction`, que puede repetirse. Si solo el SQL sabe qué ocurrió, devolverlo en el resultado (p. ej. `RETURNING (xmax = 0) AS inserted` en un `INSERT … ON CONFLICT`) |
+| Struct | `<Module>Metrics` in `src/modules/<module>/application/metrics.rs`. Only if the fact is known by an adapter without a use case (e.g. a `UserResolver`), in `infrastructure/metrics.rs`. Re-exported from the `mod.rs` of its layer |
+| Constructor | `new(meter: &Meter)` creates all instruments. Derives `Clone` |
+| Meter | `wx_api::metrics::meter("<module>")`, created in `build_app` and passed to the constructor of whoever records (`router` → `UseCases::new`, or the adapter) |
+| Methods | One per fact, named after the fact (`rejected`, `confirmed`). They take enums or numbers, never `&str`, `String` or `KeyValue`: attributes are built inside |
+| Counter name | `<module>.<fact as past participle>`: `users.provisioned`, `orders.rejected` |
+| Histogram name | `<module>.<magnitude>`: `orders.items` |
+| Unit | Counts: `{<singular entity>}` (`{user}`, `{order}`, `{item}`). Magnitudes: UCUM (`s`, `By`) |
+| Type | `u64_counter` for facts; `u64_histogram` for integer quantities and `f64_histogram` for continuous ones, always with explicit `with_boundaries` |
+| Attributes | At most two. Key `<module>.<attribute>`; value from a closed enum with `as_str()`. Never IDs, emails, received text or error messages |
+| Description | One English sentence with `with_description`, like the core ones |
+| Timing | After the repository confirms the result. Never before writing nor inside the body of `database::transaction`, which may be retried. If only the SQL knows what happened, return it in the result (e.g. `RETURNING (xmax = 0) AS inserted` in an `INSERT … ON CONFLICT`) |
 
-Usar `wx_api::opentelemetry` en lugar de añadir otra dependencia: dos versiones de la API no comparten proveedor y las métricas se perderían sin error. Un `Meter` obtenido fuera de `build_app` (antes de que `run` instale el proveedor) no exporta nada.
+Use `wx_api::opentelemetry` instead of adding another dependency: two versions of the API do not share a provider and metrics would be lost without an error. A `Meter` obtained outside `build_app` (before `run` installs the provider) exports nothing.
 
-### Ejemplo completo
+### Complete example
 
-Supongamos que la tarea pide medir los pedidos rechazados por motivo y el tamaño de los confirmados.
+Suppose the task asks to measure orders rejected by reason and the size of confirmed ones.
 
 ```rust,ignore
 // src/modules/orders/application/metrics.rs
@@ -97,7 +99,7 @@ use wx_api::opentelemetry::{
     metrics::{Counter, Histogram, Meter},
 };
 
-/// Motivos de rechazo: lista cerrada, nunca texto recibido.
+/// Rejection reasons: a closed list, never received text.
 #[derive(Debug, Clone, Copy)]
 pub enum RejectionReason {
     OutOfStock,
@@ -125,12 +127,12 @@ impl OrderMetrics {
             rejected: meter
                 .u64_counter("orders.rejected")
                 .with_unit("{order}")
-                .with_description("Pedidos rechazados por una regla de negocio")
+                .with_description("Orders rejected by a business rule")
                 .build(),
             items: meter
                 .u64_histogram("orders.items")
                 .with_unit("{item}")
-                .with_description("Artículos por pedido confirmado")
+                .with_description("Items per confirmed order")
                 .with_boundaries(vec![1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0])
                 .build(),
         }
@@ -147,7 +149,7 @@ impl OrderMetrics {
 }
 ```
 
-El caso de uso registra según el enum de resultado del repositorio, después de que la sentencia haya terminado:
+The use case records according to the repository's result enum, after the statement has finished:
 
 ```rust,ignore
 // src/modules/orders/application/use_cases.rs
@@ -162,21 +164,21 @@ pub async fn place_order(&self, customer: Uuid, order: NewOrder) -> Result<Order
             self.metrics.rejected(RejectionReason::OutOfStock);
             Err(ApplicationError::Conflict {
                 code: "out_of_stock",
-                message: "No hay existencias suficientes",
+                message: "Not enough stock",
             })
         }
         OrderPlacement::CreditLimit => {
             self.metrics.rejected(RejectionReason::CreditLimit);
             Err(ApplicationError::Conflict {
                 code: "credit_limit_exceeded",
-                message: "El pedido supera el crédito disponible",
+                message: "The order exceeds the available credit",
             })
         }
     }
 }
 ```
 
-Composición en `build_app`:
+Composition in `build_app`:
 
 ```rust,ignore
 let order_metrics = OrderMetrics::new(&wx_api::metrics::meter("orders"));
@@ -184,18 +186,18 @@ let (order_router, order_api) =
     orders::router::router(order_repository, signer.clone(), order_metrics);
 ```
 
-Las métricas de negocio no pasan al dominio: el repositorio devuelve el resultado y el caso de uso registra.
+Business metrics do not reach the domain: the repository returns the result and the use case records.
 
-## Pruebas
+## Testing
 
-Activar la feature `test-util` solo en las dependencias de desarrollo:
+Enable the `test-util` feature only in the development dependencies:
 
 ```toml
 [dev-dependencies]
 wx-api = { path = "../wx-api", default-features = false, features = ["test-util"] }
 ```
 
-[`metrics::testing::TestMetrics`](crate::metrics::testing::TestMetrics) crea un proveedor local en memoria, sin tocar el global, así que las pruebas se ejecutan en paralelo. Cada métrica nueva se prueba en el caso que la registra **y** en uno que no debe registrarla:
+[`metrics::testing::TestMetrics`](crate::metrics::testing::TestMetrics) creates a local in-memory provider without touching the global one, so tests run in parallel. Each new metric is tested in the case that records it **and** in one that must not record it:
 
 ```rust,ignore
 use wx_api::metrics::testing::{TestMetrics, attribute};
@@ -210,4 +212,4 @@ assert_eq!(attribute(&points[0].0, "orders.rejection_reason").as_deref(), Some("
 assert_eq!(metrics.total("orders.items"), 0.0);
 ```
 
-`points` devuelve un punto por combinación de atributos (suma para contadores, número de observaciones para histogramas) y `total` suma todos.
+`points` returns one point per attribute combination (sum for counters, number of observations for histograms) and `total` sums them all.

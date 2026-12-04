@@ -1,5 +1,5 @@
-//! Piezas comunes de los ejemplos `better_auth` y `cognito`: usuario local, resolver en
-//! memoria y `/me`. Lo que cambia entre emisores es solo la configuración.
+//! Shared pieces of the `better_auth` and `cognito` examples: local user, in-memory resolver
+//! and `/me`. All that changes between issuers is the configuration.
 
 use std::{collections::HashMap, sync::Mutex};
 
@@ -27,10 +27,10 @@ impl AuthenticatedUser for LocalUser {
     }
 }
 
-/// Usuarios en memoria, solo para el ejemplo: se pierden al parar y no se comparten entre
-/// instancias. Una aplicación real guarda el vínculo en PostgreSQL con una restricción única
-/// (issuer, subject) y da de alta en una sola sentencia, como el módulo `users` de la
-/// aplicación de referencia.
+/// In-memory users, for the example only: they are lost on shutdown and not shared between
+/// instances. A real application stores the link in PostgreSQL with a unique constraint
+/// (issuer, subject) and registers in a single statement, like the `users` module of the
+/// reference application.
 #[derive(Default)]
 pub struct InMemoryResolver {
     users: Mutex<HashMap<(String, String), LocalUser>>,
@@ -40,13 +40,13 @@ impl UserResolver for InMemoryResolver {
     type User = LocalUser;
 
     async fn resolve(&self, identity: &AuthIdentity) -> anyhow::Result<Option<LocalUser>> {
-        let mut users = self.users.lock().expect("mutex de usuarios envenenado");
+        let mut users = self.users.lock().expect("users mutex poisoned");
         let key = (identity.issuer.clone(), identity.subject.clone());
         if let Some(user) = users.get(&key) {
             return Ok(Some(user.clone()));
         }
-        // Sin `name` y `email` no hay alta y `CurrentUser` responde 403. Nunca vincular por
-        // email: el enlace es issuer + subject.
+        // Without `name` and `email` there is no registration and `CurrentUser` responds 403.
+        // Never link by email: the link is issuer + subject.
         let Some(profile) = &identity.profile else {
             return Ok(None);
         };
@@ -72,11 +72,11 @@ struct Me {
     path = "/me",
     security(("bearerAuth" = [])),
     responses(
-        (status = 200, description = "Usuario local", body = Me),
-        (status = 401, description = "Token ausente o inválido", body = ApiErrorResponse),
-        (status = 403, description = "Identidad nueva sin perfil para darla de alta", body = ApiErrorResponse),
-        (status = 500, description = "Error interno", body = ApiErrorResponse),
-        (status = 503, description = "JWKS no disponible", body = ApiErrorResponse)
+        (status = 200, description = "Local user", body = Me),
+        (status = 401, description = "Missing or invalid token", body = ApiErrorResponse),
+        (status = 403, description = "New identity without a profile to register it", body = ApiErrorResponse),
+        (status = 500, description = "Internal error", body = ApiErrorResponse),
+        (status = 503, description = "JWKS unavailable", body = ApiErrorResponse)
     )
 )]
 async fn me(CurrentUser(user): CurrentUser<LocalUser>) -> Json<Me> {
@@ -91,7 +91,7 @@ async fn me(CurrentUser(user): CurrentUser<LocalUser>) -> Json<Me> {
 #[openapi(paths(me), modifiers(&BearerAuth))]
 pub struct ExampleApi;
 
-/// Router con `/me`; `CurrentUser` toma la autenticación del estado.
+/// Router with `/me`; `CurrentUser` takes the authentication from the state.
 pub fn router(auth: AuthService<LocalUser>) -> Router {
     Router::new().route("/me", get(me)).with_state(auth)
 }

@@ -1,19 +1,19 @@
-//! Servidor MCP con autorización OAuth (feature `mcp`).
+//! MCP server with OAuth authorization (feature `mcp`).
 //!
-//! La aplicación solo define [`Tool`]s: funciones que reciben el usuario local y una entrada
-//! validada, y llaman a un caso de uso. `wx_api` se encarga del resto, con reglas fijas:
+//! The application only defines [`Tool`]s: functions that receive the local user and validated
+//! input, and call a use case. `wx_api` handles the rest, with fixed rules:
 //!
-//! - Transporte Streamable HTTP sin sesiones en `/mcp` (válido en Lambda), con respuestas
-//!   JSON.
-//! - Metadatos del recurso protegido (RFC 9728) y `WWW-Authenticate` para que el cliente
-//!   descubra el servidor de autorización e inicie el login.
-//! - Solo access tokens OAuth del emisor de `.auth()` emitidos para `MCP_RESOURCE_URL`
-//!   (`aud`, `typ: at+jwt`), con el scope [`READ_SCOPE`] y un usuario como `sub`.
-//! - El usuario se hidrata con el mismo `UserResolver` que la API: nunca sale de los
-//!   argumentos.
-//! - `Host` del recurso y `Origin` ausente o incluido en `CORS_ALLOWED_ORIGINS`.
-//! - Entrada sin campos desconocidos y validada con `validator`, y errores con los mismos
-//!   códigos que la API.
+//! - Sessionless Streamable HTTP transport at `/mcp` (valid on Lambda), with JSON
+//!   responses.
+//! - Protected resource metadata (RFC 9728) and `WWW-Authenticate` so the client discovers the
+//!   authorization server and starts the login.
+//! - Only OAuth access tokens from the `.auth()` issuer, issued for `MCP_RESOURCE_URL`
+//!   (`aud`, `typ: at+jwt`), with the [`READ_SCOPE`] scope and a user as `sub`.
+//! - The user is hydrated with the same `UserResolver` as the API: it never comes from the
+//!   arguments.
+//! - Resource `Host` and `Origin` either absent or included in `CORS_ALLOWED_ORIGINS`.
+//! - Input without unknown fields and validated with `validator`, and errors with the same
+//!   codes as the API.
 //!
 //! ```no_run
 //! use std::sync::Arc;
@@ -36,7 +36,7 @@
 //! # #[derive(Clone)] struct UseCases;
 //! # impl UseCases { fn me(&self, user: User) -> User { user } }
 //!
-//! /// Cada tool llama a un caso de uso, como un handler HTTP.
+//! /// Each tool calls a use case, like an HTTP handler.
 //! async fn whoami(
 //!     use_cases: UseCases,
 //!     user: Arc<User>,
@@ -50,7 +50,7 @@
 //! ) -> anyhow::Result<wx_api::Application> {
 //!     let tools = Tools::new().tool(Tool::read_only(
 //!         "whoami",
-//!         "Devuelve el usuario autenticado",
+//!         "Returns the authenticated user",
 //!         UseCases,
 //!         whoami,
 //!     ));
@@ -60,10 +60,10 @@
 //! }
 //! ```
 //!
-//! Ver [`guides::mcp`](crate::guides::mcp): modelo de amenazas, diseño de tools y
-//! configuración del servidor de autorización.
+//! See [`guides::mcp`](crate::guides::mcp): threat model, tool design and authorization
+//! server configuration.
 
-// Sin `auth-jwt` no hay verificador de tokens: el servidor solo se construye en pruebas.
+// Without `auth-jwt` there is no token verifier: the server is only built in tests.
 #![cfg_attr(
     not(any(feature = "auth-jwt", feature = "test-util")),
     allow(dead_code)
@@ -100,13 +100,12 @@ use crate::{
     components::Auth,
 };
 
-/// Tamaño máximo del cuerpo de una petición MCP: los argumentos de una tool son pequeños.
+/// Maximum size of an MCP request body: a tool's arguments are small.
 const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
 
-/// Servidor MCP listo para [`Application::with_mcp`](crate::Application::with_mcp).
+/// MCP server ready for [`Application::with_mcp`](crate::Application::with_mcp).
 ///
-/// Se obtiene con [`Resources::mcp`](crate::Resources::mcp) o, en pruebas, con
-/// [`testing`].
+/// Obtained with [`Resources::mcp`](crate::Resources::mcp) or, in tests, with [`testing`].
 pub struct McpServer<U: AuthenticatedUser> {
     config: Arc<McpConfig>,
     authorization_server: String,
@@ -116,20 +115,20 @@ pub struct McpServer<U: AuthenticatedUser> {
     identity: ServerIdentity,
 }
 
-/// Rutas MCP pendientes de los orígenes permitidos, que se conocen al componer.
+/// MCP routes pending the allowed origins, which are known at composition time.
 pub(crate) type Mount = Box<dyn FnOnce(&[HeaderValue]) -> Router + Send>;
 
 impl<U: AuthenticatedUser> McpServer<U> {
-    /// Nombre y versión que el servidor anuncia a los clientes (por defecto, los de
-    /// `wx-api`). Por ejemplo, `named(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))`.
+    /// Name and version the server announces to clients (by default, those of `wx-api`). For
+    /// example, `named(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))`.
     pub fn named(mut self, name: impl Into<String>, version: impl Into<String>) -> Self {
         self.identity.name = name.into();
         self.identity.version = version.into();
         self
     }
 
-    /// Indicaciones para el modelo sobre cómo usar las tools en conjunto. No sustituye a la
-    /// descripción de cada tool.
+    /// Hints for the model on how to use the tools together. It does not replace each tool's
+    /// description.
     pub fn instructions(mut self, instructions: impl Into<String>) -> Self {
         self.identity.instructions = Some(instructions.into());
         self
@@ -146,7 +145,7 @@ impl<U: AuthenticatedUser> McpServer<U> {
     {
         #[cfg(feature = "auth-jwt")]
         {
-            // `Mcp::build` ya comprobó que `AUTH_AUDIENCE` es distinta del recurso.
+            // `Mcp::build` already checked that `AUTH_AUDIENCE` differs from the resource.
             let provider = auth.jwt_provider().await?;
             let verifier = provider.resource_verifier(&config.resource);
             Self::new(
@@ -192,8 +191,8 @@ impl<U: AuthenticatedUser> McpServer<U> {
 
     fn into_router(self, allowed_origins: &[HeaderValue]) -> Router {
         let handler = Handler::new(self.registry, self.identity);
-        // Sin sesiones ni SSE: cada POST es independiente y recibe una respuesta JSON, como
-        // exige Lambda. `Host` y `Origin` se comprueban antes, en la autorización.
+        // No sessions or SSE: each POST is independent and gets a JSON response, as Lambda
+        // requires. `Host` and `Origin` are checked earlier, in the authorization.
         let service = StreamableHttpService::new(
             move || Ok(handler.clone()),
             Arc::new(NeverSessionManager::default()),

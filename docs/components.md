@@ -1,17 +1,17 @@
-# Componentes: declarar en `main`, usar en `build_app`
+# Components: declare in `main`, use in `build_app`
 
-El `main` declara qué infraestructura usa el servicio y `build_app` recibe solo eso, ya construido. Si un servicio necesita algo que el `main` no ha declarado, **no compila**. Nada de esto se comprueba por petición: todo se resuelve al arrancar.
+`main` declares which infrastructure the service uses, and `build_app` receives only that, already built. If a service needs something `main` has not declared, **it does not compile**. None of this is checked per request: everything is resolved at startup.
 
-| Declaración | Variables que exige | En `build_app` | Qué hace además `run` |
+| Declaration | Required variables | In `build_app` | What `run` also does |
 |---|---|---|---|
-| `.database()` | `DATABASE_URL` (y opcionales `DATABASE_POOL_MAX_SIZE`, `DATABASE_POOL_TIMEOUT_SECONDS`) | `resources.pool()` → `Pool` | Comprueba la conexión antes de servir, añade `SELECT 1` a `/health/ready`, registra las métricas del pool (fuera de Lambda) y lo cierra al parar |
+| `.database()` | `DATABASE_URL` (and optionally `DATABASE_POOL_MAX_SIZE`, `DATABASE_POOL_TIMEOUT_SECONDS`) | `resources.pool()` → `Pool` | Checks the connection before serving, adds `SELECT 1` to `/health/ready`, registers the pool metrics (outside Lambda) and closes it on shutdown |
 | `.cursors()` | `CURSOR_HMAC_KEY` | `resources.cursor_signer()` → `CursorSigner` | — |
-| `.auth()` | `AUTH_PROVIDER` y las del provider | `resources.auth_service(resolver).await?` → `AuthService<U>` | — |
-| `.mcp()` (feature `mcp`, después de `.auth()`) | `MCP_RESOURCE_URL` | `resources.mcp(resolver, tools).await?` → `McpServer<U>`, que se monta con `Application::with_mcp` | Sirve `/mcp` y los metadatos OAuth del recurso; ver [`guides::mcp`](crate::guides::mcp) |
+| `.auth()` | `AUTH_PROVIDER` and the provider's variables | `resources.auth_service(resolver).await?` → `AuthService<U>` | — |
+| `.mcp()` (feature `mcp`, after `.auth()`) | `MCP_RESOURCE_URL` | `resources.mcp(resolver, tools).await?` → `McpServer<U>`, mounted with `Application::with_mcp` | Serves `/mcp` and the OAuth resource metadata; see [`guides::mcp`](crate::guides::mcp) |
 
-Lo no declarado no existe: no se leen sus variables ni se conecta a nada. Sin `.database()`, `/health/ready` responde `200` porque no hay dependencias que comprobar.
+What is not declared does not exist: its variables are not read and nothing is connected. Without `.database()`, `/health/ready` responds `200` because there are no dependencies to check.
 
-## Uso
+## Usage
 
 ```rust,no_run
 use wx_api::axum::{Router, routing::get};
@@ -31,15 +31,15 @@ use wx_api::{
 #     async fn resolve(&self, _: &wx_api::auth::AuthIdentity) -> anyhow::Result<Option<User>> { Ok(None) }
 # }
 
-/// Lo que declara el `main`; la firma de `build_app` debe coincidir.
+/// What `main` declares; the signature of `build_app` must match.
 type AppResources = Resources<Database, Cursors, Auth>;
 
 async fn build_app(resources: AppResources) -> anyhow::Result<Application> {
-    let pool = resources.pool();            // sin Result: `run` ya lo validó
+    let pool = resources.pool();            // no Result: `run` already validated it
     let signer = resources.cursor_signer();
     let auth = resources.auth_service(Resolver).await?;
     # let _ = (pool, signer, auth);
-    // Repositorios con `pool`, routers con `signer` y `auth` en su estado…
+    // Repositories with `pool`, routers with `signer` and `auth` in their state…
     Ok(Application::new(Router::new().route("/", get(|| async {})), OpenApi::default()))
 }
 
@@ -49,7 +49,7 @@ async fn main() -> Result<(), wx_api::Error> {
 }
 ```
 
-Un servicio sin base de datos, cursores ni autenticación:
+A service without database, cursors or authentication:
 
 ```rust,no_run
 use wx_api::{Application, Components, Resources};
@@ -66,16 +66,16 @@ async fn main() -> Result<(), wx_api::Error> {
 }
 ```
 
-Antes de llamar a `build_app`, `run` valida la configuración de todos los componentes declarados: un error de configuración detiene el arranque antes de ejecutar código de la aplicación y antes de conectar. Al arrancar registra los componentes (`components="database,cursors,auth"`) y un `WARN` por cada uno declarado que `build_app` no pidió: el compilador no puede detectar lo declarado y no usado, y ese componente exige sus variables (y, en el caso de la base de datos, conecta) sin necesidad.
+Before calling `build_app`, `run` validates the configuration of every declared component: a configuration error stops startup before any application code runs and before connecting. At startup it logs the components (`components="database,cursors,auth"`) and a `WARN` for each declared component that `build_app` did not ask for: the compiler cannot detect what is declared but unused, and that component requires its variables (and, for the database, connects) for no reason.
 
-## Configuración desde código
+## Configuration from code
 
-Cada componente se puede configurar sin variables de entorno, por ejemplo con secretos leídos al arrancar de AWS Secrets Manager o SSM. La variante `_with` declara el mismo componente, así que `build_app` no cambia:
+Each component can be configured without environment variables, for example with secrets read at startup from AWS Secrets Manager or SSM. The `_with` variant declares the same component, so `build_app` does not change:
 
-| Declaración | Recibe | No lee |
+| Declaration | Receives | Does not read |
 |---|---|---|
-| `.database_with(config)` | [`DatabaseConfig`](crate::database::DatabaseConfig): URL y, opcionalmente, `max_connections` y `pool_timeout` | `DATABASE_URL`, `DATABASE_POOL_*` |
-| `.cursors_with(signer)` | [`CursorSigner`](crate::pagination::CursorSigner) (`from_key` o `from_base64`) | `CURSOR_HMAC_KEY` |
+| `.database_with(config)` | [`DatabaseConfig`](crate::database::DatabaseConfig): URL and, optionally, `max_connections` and `pool_timeout` | `DATABASE_URL`, `DATABASE_POOL_*` |
+| `.cursors_with(signer)` | [`CursorSigner`](crate::pagination::CursorSigner) (`from_key` or `from_base64`) | `CURSOR_HMAC_KEY` |
 
 ```rust,no_run
 use wx_api::{
@@ -89,7 +89,7 @@ use wx_api::{
 
 #[tokio::main]
 async fn main() -> Result<(), wx_api::Error> {
-    // SDK de AWS, Vault… Los errores propios del arranque van en `Error::Application`.
+    // AWS SDK, Vault… The application's own startup errors go in `Error::Application`.
     let secrets = read_secrets().await.map_err(wx_api::Error::Application)?;
     let components = Components::new()
         .database_with(DatabaseConfig::new(secrets.database_url).max_connections(5))
@@ -98,36 +98,36 @@ async fn main() -> Result<(), wx_api::Error> {
 }
 ```
 
-Reglas:
+Rules:
 
-- **Lo explícito no se mezcla con el entorno.** Un valor no indicado en `DatabaseConfig` toma el predeterminado de la biblioteca (20 conexiones con HTTP, 2 con Lambda, 5 s de espera), no la variable de entorno. Si se quiere que un valor siga siendo operable por entorno, leerlo en el `main` y pasarlo.
-- **Se valida igual.** La URL (con `sslmode`), los rangos y la clave siguen las mismas reglas que las variables, y un error detiene el arranque antes de `build_app`. `Debug` de `DatabaseConfig` y `CursorSigner` no muestra secretos.
-- **Nunca `std::env::set_var`.** Es `unsafe` en Rust 2024 y no es seguro en cuanto hay hilos (Tokio ya los ha creado en `main`). `tests/architecture.rs` lo rechaza en la aplicación de referencia.
-- **La autenticación desde código no se declara.** Sin `.auth()`, `build_app` construye el provider (`JwtProvider::new(config)` o uno propio) con `AuthService::new`; ver [`guides::authentication`](crate::guides::authentication).
-- Los límites HTTP (`REQUEST_TIMEOUT_SECONDS`, `CORS_ALLOWED_ORIGINS`, `PORT`) y los logs se configuran solo por entorno: son decisiones de despliegue, no secretos.
+- **Explicit values do not mix with the environment.** A value not set in `DatabaseConfig` takes the library default (20 connections with HTTP, 2 with Lambda, 5 s wait), not the environment variable. To keep a value operable through the environment, read it in `main` and pass it.
+- **Validation is the same.** The URL (with `sslmode`), the ranges and the key follow the same rules as the variables, and an error stops startup before `build_app`. The `Debug` output of `DatabaseConfig` and `CursorSigner` does not show secrets.
+- **Never `std::env::set_var`.** It is `unsafe` in Rust 2024 and is not safe once there are threads (Tokio has already created them in `main`). `tests/architecture.rs` rejects it in the reference application.
+- **Authentication from code is not declared.** Without `.auth()`, `build_app` builds the provider (`JwtProvider::new(config)` or a custom one) with `AuthService::new`; see [`guides::authentication`](crate::guides::authentication).
+- HTTP limits (`REQUEST_TIMEOUT_SECONDS`, `CORS_ALLOWED_ORIGINS`, `PORT`) and logs are configured only through the environment: they are deployment decisions, not secrets.
 
-## Capas de `tracing`
+## `tracing` layers
 
-`run` instala el subscriber global con los logs del core. `Components::tracing_layer(layer)` añade capas al mismo subscriber, en cualquier punto de la declaración y tantas veces como haga falta: enviar errores a Sentry, exportar trazas con `tracing-opentelemetry`, etc.
+`run` installs the global subscriber with the core logs. `Components::tracing_layer(layer)` adds layers to the same subscriber, at any point in the declaration and as many times as needed: to send errors to Sentry, for example. OpenTelemetry traces do not need their own layer: the core exports them with the `otel` feature (see [`guides::traces`](crate::guides::traces)).
 
 ```rust,no_run
 use wx_api::tracing_subscriber::{Layer, filter::LevelFilter, layer::Identity};
 # async fn build_app(_: wx_api::components::Resources<wx_api::components::Database>) -> anyhow::Result<wx_api::Application> { todo!() }
 
 # async fn start() -> Result<(), wx_api::Error> {
-let errors = Identity::new().with_filter(LevelFilter::ERROR); // p. ej., sentry_tracing::layer()
+let errors = Identity::new().with_filter(LevelFilter::ERROR); // e.g., sentry_tracing::layer()
 wx_api::run(wx_api::Components::new().database().tracing_layer(errors), build_app).await
 # }
 ```
 
-- La capa implementa `Layer<Registry>` de [`wx_api::tracing_subscriber`](crate::tracing_subscriber); el crate de la capa debe usar la misma versión (ver «Dependencias de la API pública» en [`guides::application_structure`](crate::guides::application_structure)).
-- `RUST_LOG` filtra para todas las capas; cada una puede añadir su propio filtro con `with_filter`. Los logs del core mantienen su formato y sus campos.
-- Las capas ven los mismos spans y eventos que los logs, con las mismas reglas: nada de cabeceras, tokens, cuerpos ni datos personales.
-- No instalar otro subscriber global (`set_global_default`, `.init()`): sustituiría los logs del core.
+- The layer implements `Layer<Registry>` from [`wx_api::tracing_subscriber`](crate::tracing_subscriber); the layer's crate must use the same version (see «Public API dependencies» in [`guides::application_structure`](crate::guides::application_structure)).
+- `RUST_LOG` filters for all layers; each one can add its own filter with `with_filter`. The core logs keep their format and fields.
+- Layers see the same spans and events as the logs, with the same rules: no headers, tokens, bodies or personal data.
+- Do not install another global subscriber (`set_global_default`, `.init()`): it would replace the core logs.
 
-## La autenticación va en el estado del router
+## Authentication goes in the router state
 
-[`CurrentUser`](crate::auth::CurrentUser) y [`OptionalUser`](crate::auth::OptionalUser) toman el [`AuthService`](crate::auth::AuthService) del estado del router (`AuthService<U>: FromRef<S>`), no de las extensiones de la petición. Cada módulo con rutas protegidas recibe el servicio en su función `router` y lo guarda en su estado junto a sus casos de uso:
+[`CurrentUser`](crate::auth::CurrentUser) and [`OptionalUser`](crate::auth::OptionalUser) take the [`AuthService`](crate::auth::AuthService) from the router state (`AuthService<U>: FromRef<S>`), not from the request extensions. Each module with protected routes receives the service in its `router` function and stores it in its state alongside its use cases:
 
 ```rust
 use wx_api::axum::{Router, extract::FromRef, routing::get};
@@ -169,15 +169,15 @@ pub fn router(use_cases: UseCases, auth: AuthService<User>) -> Router {
 }
 ```
 
-`#[derive(FromRef)]` de Axum no admite estados genéricos (`State<R>`), por eso los `impl` se escriben a mano. Cada extracción solo copia punteros. La referencia real está en `src/modules/users/router.rs` de la aplicación de ejemplo.
+Axum's `#[derive(FromRef)]` does not support generic states (`State<R>`), which is why the `impl`s are written by hand. Each extraction only copies pointers. The real reference is in `src/modules/users/router.rs` of the example application.
 
-En pruebas, [`auth::testing`](crate::auth::testing) (feature `test-util`) da servicios sin provider real: `anonymous()`, `authenticated(user)` y `unlinked()`.
+In tests, [`auth::testing`](crate::auth::testing) (feature `test-util`) provides services without a real provider: `anonymous()`, `authenticated(user)` and `unlinked()`.
 
-## Errores de compilación
+## Compilation errors
 
-Los mensajes de genéricos son largos; estos son los casos y su causa. Cada uno va con su versión corregida, que se compila en los tests de documentación: así un cambio futuro que rompa la garantía, o que haga fallar el ejemplo por otro motivo, se detecta.
+Generic error messages are long; these are the cases and their cause. Each one comes with its corrected version, which is compiled in the documentation tests: that way a future change that breaks the guarantee, or that makes the example fail for another reason, is detected.
 
-**`build_app` necesita algo que el `main` no declara.** `error[E0631]: type mismatch in function arguments`, con `expected function signature fn(Resources<_, _, ()>)` y `found ... fn(Resources<_, _, Auth>)`: el `()` señala lo que falta en `Components`.
+**`build_app` needs something `main` does not declare.** `error[E0631]: type mismatch in function arguments`, with `expected function signature fn(Resources<_, _, ()>)` and `found ... fn(Resources<_, _, Auth>)`: the `()` marks what is missing in `Components`.
 
 ```rust,compile_fail,E0631
 use wx_api::{Application, components::{Auth, Components, Cursors, Database, Resources}};
@@ -187,7 +187,7 @@ async fn build_app(_resources: Resources<Database, Cursors, Auth>) -> anyhow::Re
 }
 
 async fn start() -> Result<(), wx_api::Error> {
-    wx_api::run(Components::new().database().cursors(), build_app).await // falta .auth()
+    wx_api::run(Components::new().database().cursors(), build_app).await // missing .auth()
 }
 ```
 
@@ -201,13 +201,13 @@ async fn start() -> Result<(), wx_api::Error> {
 }
 ```
 
-**`build_app` usa algo que no tiene.** `error[E0599]: no method named cursor_signer found for struct Resources<Database>`, con la nota `the method was found for Resources<D, Cursors, A>`. Añadirlo a la firma de `build_app` y a `Components`.
+**`build_app` uses something it does not have.** `error[E0599]: no method named cursor_signer found for struct Resources<Database>`, with the note `the method was found for Resources<D, Cursors, A>`. Add it to the signature of `build_app` and to `Components`.
 
 ```rust,compile_fail,E0599
 use wx_api::components::{Database, Resources};
 
 fn signer(resources: Resources<Database>) {
-    let _signer = resources.cursor_signer(); // `Cursors` no está declarado
+    let _signer = resources.cursor_signer(); // `Cursors` is not declared
 }
 ```
 
@@ -219,10 +219,10 @@ fn signer(resources: Resources<Database, Cursors>) {
 }
 ```
 
-**Un handler usa `CurrentUser` u `OptionalUser` y su router no tiene la autenticación en el estado.**
-- En un módulo con estado propio: `error[E0277]: the trait bound fn(State<UseCases>, CurrentUser<User>) -> _ {me}: Handler<_, _> is not satisfied`. El mensaje no nombra `AuthService`. Si el handler compila sin `CurrentUser`, la causa es esta: añadir el servicio al estado y su `impl FromRef`, como en la sección anterior. `#[axum::debug_handler(state = …)]` (feature `macros` de Axum, con la dependencia directa de la misma versión) da un mensaje más concreto.
-- En un router sin estado: `error[E0308]: mismatched types`, `expected MethodRouter<()>, found MethodRouter<AuthService<User>>`. Falta `.with_state(auth)`.
+**A handler uses `CurrentUser` or `OptionalUser` and its router does not have authentication in its state.**
+- In a module with its own state: `error[E0277]: the trait bound fn(State<UseCases>, CurrentUser<User>) -> _ {me}: Handler<_, _> is not satisfied`. The message does not name `AuthService`. If the handler compiles without `CurrentUser`, this is the cause: add the service to the state and its `impl FromRef`, as in the previous section. `#[axum::debug_handler(state = …)]` (Axum's `macros` feature, with a direct dependency on the same version) gives a more specific message.
+- In a router without state: `error[E0308]: mismatched types`, `expected MethodRouter<()>, found MethodRouter<AuthService<User>>`. `.with_state(auth)` is missing.
 
-Los dos ejemplos (el que no compila y el corregido) están en la documentación de [`CurrentUser`](crate::auth::CurrentUser).
+Both examples (the one that does not compile and the corrected one) are in the documentation of [`CurrentUser`](crate::auth::CurrentUser).
 
-Declarar dos veces el mismo componente (`.database().database()`) tampoco compila: `no method named database found for struct Components<Database>`.
+Declaring the same component twice (`.database().database()`) does not compile either: `no method named database found for struct Components<Database>`.

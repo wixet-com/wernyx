@@ -1,17 +1,25 @@
-# Contribuir
+# Contributing
 
-## Autoría y responsabilidad
+## Language
 
-Quien hace un commit y lo sube es su autor y el único responsable de él, lo haya escrito a mano o con ayuda de herramientas. La IA es una herramienta, como el editor, el compilador o el linter: no es autora, coautora ni revisora.
+Everything in the repository is written in English: code, comments, messages, documentation and markdown. So are commit messages, pull requests, issues and review comments. Test data may be in another language when the text itself is what is tested (Unicode, normalization). The decision is in [`docs/decisions/0003-english-texts.md`](docs/decisions/0003-english-texts.md).
 
-- **Sin atribución a la IA.** Prohibido en commits, pull requests, issues y comentarios: trailers `Co-Authored-By` o `Generated-by` que nombren una IA, líneas «Generated with…» y cualquier otra mención que la presente como autora.
-- **Sin acciones en nombre de la IA.** Prohibido que una IA, un bot o una app de IA (GitHub App, cuenta de servicio) cree commits, pull requests, issues, revisiones o comentarios con su propia identidad.
-- **Revisar antes de enviar.** Antes de hacer commit, el autor revisa y entiende cada cambio, y responde de él como si lo hubiera escrito a mano. Si usa un agente para preparar el commit o el push, lo hace a petición suya, con su identidad de git y después de haber visto el cambio.
+## Authorship and responsibility
 
-Las reglas para agentes de programación están en «Autoría» de [`AGENTS.md`](AGENTS.md).
+Whoever makes a commit and pushes it is its author and the sole person responsible for it, whether it was written by hand or with the help of tools. AI is a tool, like the editor, the compiler or the linter: it is not an author, co-author or reviewer.
 
-### Comprobación
+- **No attribution to AI.** Forbidden in commits, pull requests, issues and comments: `Co-Authored-By` or `Generated-by` trailers that name an AI, "Generated with…" lines and any other mention that presents it as an author.
+- **No actions on behalf of AI.** An AI, a bot or an AI app (GitHub App, service account) must not create commits, pull requests, issues, reviews or comments with its own identity.
+- **Review before sending.** Before committing, the author reviews and understands every change, and answers for it as if they had written it by hand. If they use an agent to prepare the commit or the push, it does so at their request, with their git identity and after they have seen the change.
 
-Después de clonar, ejecutar una vez `just hooks`: activa el hook `.githooks/commit-msg`, que rechaza el commit si su mensaje atribuye el cambio a una IA o si el autor o el committer es una IA o un bot. `Co-Authored-By` entre personas sigue permitido. `just authorship` aplica la misma comprobación a todos los commits de la rama, y forma parte de `just release-check`.
+The rules for coding agents are in "Authorship" in [`AGENTS.md`](AGENTS.md).
 
-Un hook local se puede saltar con `git commit --no-verify`: no hacerlo. Si aparece un asistente o un bot que la lista no reconoce, añadirlo a la variable `ai` del hook.
+### Check
+
+After cloning, run `just hooks` once: it enables the `.githooks/commit-msg` hook, which rejects the commit if its message attributes the change to an AI or if the author or committer is an AI or a bot. `Co-Authored-By` between people is still allowed. `just authorship` applies the same check to every commit on the branch, and is part of `just release-check`.
+
+A local hook can be skipped with `git commit --no-verify`: do not do it. If an assistant or a bot appears that the list does not recognize, add it to the `ai` variable of the hook.
+
+## License of contributions
+
+The project is licensed under `MIT OR Apache-2.0` (see the README). Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

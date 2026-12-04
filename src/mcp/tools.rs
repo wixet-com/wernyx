@@ -1,5 +1,5 @@
-//! Definición de tools y su ejecución: argumentos → entrada validada → función de la
-//! aplicación → resultado o error con los códigos de la API.
+//! Tool definition and execution: arguments → validated input → application function →
+//! result or error with the API codes.
 
 use std::{collections::HashMap, future::Future, pin::Pin, sync::Arc, time::Instant};
 
@@ -10,6 +10,7 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use tracing::Instrument as _;
 use validator::{Validate, ValidationErrors};
 
 use super::metrics::{McpMetrics, Outcome};
@@ -19,10 +20,10 @@ use crate::{
     http::{ApiError, ApiErrorResponse},
 };
 
-/// Scope OAuth que exige todo acceso a `/mcp`; basta para las tools de solo lectura.
+/// OAuth scope required for any access to `/mcp`; enough for read-only tools.
 pub const READ_SCOPE: &str = "mcp:read";
 
-/// Entrada de una tool sin argumentos. Rechaza cualquier propiedad, como toda entrada.
+/// Input of a tool without arguments. Rejects any property, like all input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -37,18 +38,18 @@ impl Validate for NoInput {
 type ToolFuture = Pin<Box<dyn Future<Output = Execution> + Send>>;
 type Call<U> = Arc<dyn Fn(Arc<U>, JsonObject) -> ToolFuture + Send + Sync>;
 
-/// Una operación completa que el modelo puede invocar.
+/// A complete operation the model can invoke.
 ///
-/// La función recibe el estado (como `State` en un handler), el usuario local del token y la
-/// entrada ya deserializada y validada, y llama a un caso de uso. Nunca recibe el
-/// propietario en la entrada: sale siempre del usuario.
+/// The function receives the state (like `State` in a handler), the token's local user and the
+/// already deserialized and validated input, and calls a use case. It never receives the owner
+/// in the input: it always comes from the user.
 ///
-/// Reglas que se comprueban al arrancar ([`Resources::mcp`](crate::Resources::mcp) falla):
+/// Rules checked at startup ([`Resources::mcp`](crate::Resources::mcp) fails):
 ///
-/// - Nombre en `snake_case` ASCII, de 1 a 64 caracteres, único en el servidor.
-/// - Descripción no vacía: es lo que lee el modelo para decidir cuándo usarla.
-/// - La entrada es un objeto con `#[serde(deny_unknown_fields)]`, o [`NoInput`].
-/// - La salida es un objeto (struct con campos), no una lista ni un valor suelto.
+/// - Name in ASCII `snake_case`, 1 to 64 characters, unique on the server.
+/// - Non-empty description: it is what the model reads to decide when to use it.
+/// - The input is an object with `#[serde(deny_unknown_fields)]`, or [`NoInput`].
+/// - The output is an object (struct with fields), not a list or a bare value.
 pub struct Tool<U> {
     definition: rmcp::model::Tool,
     call: Call<U>,
@@ -56,8 +57,8 @@ pub struct Tool<U> {
 }
 
 impl<U: AuthenticatedUser> Tool<U> {
-    /// Tool que solo lee datos del usuario: anotada como de solo lectura, idempotente y sin
-    /// efectos fuera del servicio. La autoriza [`READ_SCOPE`].
+    /// Tool that only reads the user's data: annotated as read-only, idempotent and without
+    /// effects outside the service. Authorized by [`READ_SCOPE`].
     pub fn read_only<S, I, O, F, Fut>(
         name: &'static str,
         description: &'static str,
@@ -73,26 +74,26 @@ impl<U: AuthenticatedUser> Tool<U> {
     {
         let mut problems = Vec::new();
         if !is_valid_name(name) {
-            problems.push("el nombre debe ser snake_case ASCII de 1 a 64 caracteres");
+            problems.push("the name must be ASCII snake_case of 1 to 64 characters");
         }
         if description.trim().is_empty() {
-            problems.push("falta la descripción");
+            problems.push("missing description");
         }
         let input_schema = match schema_for_input::<I>() {
             Ok(schema) => {
                 if schema.get("additionalProperties") != Some(&Value::Bool(false)) {
-                    problems.push("la entrada debe declarar #[serde(deny_unknown_fields)]");
+                    problems.push("the input must declare #[serde(deny_unknown_fields)]");
                 }
                 schema
             }
             Err(_) => {
-                problems.push("la entrada debe ser un objeto");
+                problems.push("the input must be an object");
                 Default::default()
             }
         };
         let output_schema = schema_for_output::<O>();
         if output_schema.get("type") != Some(&Value::String("object".into())) {
-            problems.push("la salida debe ser un objeto");
+            problems.push("the output must be an object");
         }
         let definition = rmcp::model::Tool::new(name, description, input_schema)
             .with_raw_output_schema(output_schema)
@@ -108,7 +109,7 @@ impl<U: AuthenticatedUser> Tool<U> {
             let state = state.clone();
             let handler = Arc::clone(&handler);
             Box::pin(async move {
-                // El mensaje de serde puede incluir valores recibidos: no se expone.
+                // The serde message may include received values: it is not exposed.
                 let Ok(input) = serde_json::from_value::<I>(Value::Object(arguments)) else {
                     return Execution::InvalidArguments;
                 };
@@ -131,7 +132,7 @@ impl<U: AuthenticatedUser> Tool<U> {
         }
     }
 
-    /// Título legible para la interfaz del cliente.
+    /// Human-readable title for the client interface.
     pub fn title(mut self, title: &'static str) -> Self {
         self.definition = self.definition.with_title(title);
         self
@@ -145,8 +146,8 @@ fn is_valid_name(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// Tools de un servidor. Cada módulo de la aplicación aporta las suyas y bootstrap las une
-/// con [`Tools::merge`].
+/// Tools of a server. Each application module provides its own and bootstrap joins them with
+/// [`Tools::merge`].
 pub struct Tools<U> {
     tools: Vec<Tool<U>>,
 }
@@ -174,17 +175,17 @@ impl<U: AuthenticatedUser> Tools<U> {
 
     pub(crate) fn into_registry(self, metrics: McpMetrics) -> anyhow::Result<Registry<U>> {
         if self.tools.is_empty() {
-            anyhow::bail!("El servidor MCP no tiene tools");
+            anyhow::bail!("The MCP server has no tools");
         }
         let mut by_name = HashMap::new();
         let mut definitions = Vec::new();
         for tool in self.tools {
             let name = tool.definition.name.to_string();
             if let Some(problem) = tool.problem {
-                anyhow::bail!("Tool MCP `{name}` no válida: {problem}");
+                anyhow::bail!("Invalid MCP tool `{name}`: {problem}");
             }
             if by_name.contains_key(&name) {
-                anyhow::bail!("Tool MCP `{name}` duplicada");
+                anyhow::bail!("Duplicate MCP tool `{name}`");
             }
             definitions.push(tool.definition.clone());
             by_name.insert(
@@ -208,7 +209,7 @@ struct Entry<U> {
     call: Call<U>,
 }
 
-/// Tools registradas, compartidas por todas las peticiones.
+/// Registered tools, shared by all requests.
 pub(crate) struct Registry<U> {
     definitions: Arc<[rmcp::model::Tool]>,
     by_name: Arc<HashMap<String, Entry<U>>>,
@@ -234,7 +235,7 @@ impl<U: AuthenticatedUser> Registry<U> {
         self.by_name.get(name).map(|entry| entry.definition.clone())
     }
 
-    /// `None` si no existe una tool con ese nombre.
+    /// `None` if no tool with that name exists.
     pub async fn call(
         &self,
         name: &str,
@@ -243,9 +244,20 @@ impl<U: AuthenticatedUser> Registry<U> {
     ) -> Option<CallToolResult> {
         let (name, entry) = self.by_name.get_key_value(name)?;
         let started = Instant::now();
-        let execution = (entry.call)(user, arguments).await;
+        // Child of the `POST /mcp` request span: in a trace, each call shows as its own tool.
+        // Its fields follow the OpenTelemetry semantic conventions for MCP.
+        let span = tracing::info_span!(
+            "mcp_tool",
+            "otel.name" = %format_args!("tools/call {name}"),
+            "gen_ai.tool.name" = %name,
+            "error.type" = tracing::field::Empty,
+        );
+        let execution = (entry.call)(user, arguments).instrument(span.clone()).await;
         let (result, outcome) = execution.into_result();
-        // El nombre viene del registro, nunca del texto recibido: cardinalidad acotada.
+        if let Some(error) = outcome.error_type() {
+            span.record("error.type", error);
+        }
+        // The name comes from the registry, never from the received text: bounded cardinality.
         self.metrics.tool_called(name, outcome, started);
         Some(result)
     }
@@ -259,17 +271,15 @@ enum Execution {
 }
 
 impl Execution {
-    /// Los fallos de una tool son resultados con `isError` (el modelo puede leerlos y
-    /// corregir los argumentos), con el mismo cuerpo que la respuesta HTTP equivalente.
+    /// A tool's failures are results with `isError` (the model can read them and correct the
+    /// arguments), with the same body as the equivalent HTTP response.
     fn into_result(self) -> (CallToolResult, Outcome) {
         match self {
             Self::Completed(value) => (CallToolResult::structured(value), Outcome::Ok),
             Self::InvalidArguments => (
                 error_result(&ApiErrorResponse {
                     code: "invalid_arguments".into(),
-                    message: "Faltan argumentos obligatorios, sobran campos o sus tipos no son \
-                              válidos"
-                        .into(),
+                    message: "Missing required arguments, unknown fields or invalid types".into(),
                     errors: None,
                 }),
                 Outcome::InvalidArguments,
@@ -338,7 +348,7 @@ mod tests {
 
     fn problem(tool: Tool<User>) -> String {
         match registry(Tools::new().tool(tool)) {
-            Ok(_) => panic!("la tool debía rechazarse"),
+            Ok(_) => panic!("the tool should have been rejected"),
             Err(error) => error.to_string(),
         }
     }
@@ -359,31 +369,31 @@ mod tests {
                 .contains("snake_case")
         );
         assert!(problem(Tool::read_only("", "Desc", (), output::<NoInput>)).contains("snake_case"));
-        assert!(problem(Tool::read_only("ok", " ", (), output::<NoInput>)).contains("descripción"));
+        assert!(problem(Tool::read_only("ok", " ", (), output::<NoInput>)).contains("description"));
         assert!(
             problem(Tool::read_only("ok", "Desc", (), output::<Lenient>))
                 .contains("deny_unknown_fields")
         );
-        assert!(problem(Tool::read_only("ok", "Desc", (), list::<NoInput>)).contains("salida"));
+        assert!(problem(Tool::read_only("ok", "Desc", (), list::<NoInput>)).contains("output"));
 
         let duplicated = registry(
             Tools::new()
                 .tool(Tool::read_only("same", "Desc", (), output::<NoInput>))
                 .merge(Tools::new().tool(Tool::read_only("same", "Desc", (), output::<NoInput>))),
         );
-        assert!(duplicated.err().unwrap().to_string().contains("duplicada"));
+        assert!(duplicated.err().unwrap().to_string().contains("Duplicate"));
         assert!(registry(Tools::new()).is_err());
     }
 
     #[test]
     fn read_only_tools_are_annotated_as_such() {
-        let tool = Tool::<User>::read_only("ok", "Desc", (), output::<NoInput>).title("Título");
+        let tool = Tool::<User>::read_only("ok", "Desc", (), output::<NoInput>).title("Title");
         let annotations = tool.definition.annotations.unwrap();
         assert_eq!(annotations.read_only_hint, Some(true));
         assert_eq!(annotations.destructive_hint, Some(false));
         assert_eq!(annotations.idempotent_hint, Some(true));
         assert_eq!(annotations.open_world_hint, Some(false));
-        assert_eq!(tool.definition.title.as_deref(), Some("Título"));
+        assert_eq!(tool.definition.title.as_deref(), Some("Title"));
         assert_eq!(
             tool.definition.output_schema.unwrap()["type"],
             Value::String("object".into())
@@ -415,7 +425,7 @@ mod tests {
             }
         };
 
-        // Una tool desconocida no llega a ejecutarse ni crea series con el nombre recibido.
+        // An unknown tool is never executed nor creates series with the received name.
         assert!(call("unknown_tool", serde_json::json!({})).await.is_none());
         assert!(metrics.points("mcp.server.operation.duration").is_empty());
 

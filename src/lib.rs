@@ -20,40 +20,47 @@ mod health;
 mod lambda;
 mod runtime;
 mod server;
+#[cfg(feature = "otel")]
+mod telemetry;
 
-// Crates cuyos tipos aparecen en la API pública. Usarlos desde aquí garantiza la misma versión
-// que espera `wx_api`; subir la versión mayor de cualquiera es un cambio incompatible de
-// `wx_api`. Ver `guides::application_structure`, «Dependencias de la API pública».
+// Crates whose types appear in the public API. Using them from here guarantees the same version
+// that `wx_api` expects; bumping the major version of any of them is a breaking change in
+// `wx_api`. See `guides::application_structure`, «Public API dependencies».
 
-/// Transporte de los errores técnicos de la aplicación: [`application::ApplicationError::Internal`],
-/// [`auth::UserResolver::resolve`], el cuerpo de [`database::transaction`] y `build_app`.
+/// Carrier for the application's technical errors: [`application::ApplicationError::Internal`],
+/// [`auth::UserResolver::resolve`], the body of [`database::transaction`] and `build_app`.
 pub use anyhow;
-/// Axum: [`Application::new`] recibe su `Router`, y los extractores ([`auth::CurrentUser`],
-/// [`http::ValidatedJson`]…) implementan sus traits. `axum::http` es el crate `http` de
+/// Axum: [`Application::new`] takes its `Router`, and the extractors ([`auth::CurrentUser`],
+/// [`http::ValidatedJson`]…) implement its traits. `axum::http` is the `http` crate used by
 /// [`auth::bearer_token`].
 pub use axum;
-/// `Pool` de [`components::Resources::pool`] y `Transaction` de [`database::transaction`].
+/// `Pool` of [`components::Resources::pool`] and `Transaction` of [`database::transaction`].
 pub use deadpool_postgres;
-/// API de OpenTelemetry usada por el core, para registrar métricas de negocio sin
-/// depender de otra versión. Ver [`metrics`].
+/// OpenTelemetry API used by the core, for recording business metrics without
+/// depending on another version. See [`metrics`].
 pub use opentelemetry;
-/// Esquemas JSON de las tools MCP: la entrada y la salida de [`mcp::Tool`] implementan su
-/// `JsonSchema`. El derive necesita además la dependencia directa, con la misma versión.
+/// JSON schemas for MCP tools: the input and output of [`mcp::Tool`] implement its
+/// `JsonSchema`. The derive also needs the direct dependency, with the same version.
 #[cfg(feature = "mcp")]
 pub use schemars;
-/// Cliente PostgreSQL: el error de [`database::violated_constraint`]; base de `deadpool_postgres`.
+/// PostgreSQL client: the error of [`database::violated_constraint`]; base of `deadpool_postgres`.
 pub use tokio_postgres;
-/// Subscriber de `tracing`: las capas de [`Components::tracing_layer`] implementan su
+/// Bridge between `tracing` spans and OpenTelemetry, with the version the core exports traces
+/// with: `OpenTelemetrySpanExt::context` gives the trace context of the current span, for
+/// propagating it in outgoing calls. See [`guides::traces`].
+#[cfg(feature = "otel")]
+pub use tracing_opentelemetry;
+/// `tracing` subscriber: the layers of [`Components::tracing_layer`] implement its
 /// `Layer<Registry>`.
 pub use tracing_subscriber;
-/// OpenAPI: [`Application::new`] recibe su documento y [`http::ApiErrorResponse`] implementa
-/// `ToSchema`. Los derives (`OpenApi`, `ToSchema`, `utoipa::path`) necesitan además la
-/// dependencia directa, con la misma versión.
+/// OpenAPI: [`Application::new`] takes its document and [`http::ApiErrorResponse`] implements
+/// `ToSchema`. The derives (`OpenApi`, `ToSchema`, `utoipa::path`) also need the
+/// direct dependency, with the same version.
 pub use utoipa;
-/// Identificador de [`auth::AuthenticatedUser::id`].
+/// Identifier of [`auth::AuthenticatedUser::id`].
 pub use uuid;
-/// `Validate`, que exigen [`http::ValidatedJson`] y [`http::ValidatedQuery`]. El derive
-/// necesita además la dependencia directa, con la misma versión.
+/// `Validate`, required by [`http::ValidatedJson`] and [`http::ValidatedQuery`]. The derive
+/// also needs the direct dependency, with the same version.
 pub use validator;
 
 pub use components::{Components, Resources};
@@ -71,11 +78,11 @@ use self::{
     runtime::Runtime,
 };
 
-/// Aplicación compuesta que devuelve `build_app`: rutas con su estado ya aplicado y su
-/// documento OpenAPI.
+/// Composed application returned by `build_app`: routes with their state already applied and
+/// their OpenAPI document.
 ///
-/// La autenticación no se añade aquí: viaja en el estado de cada router que la usa (ver
-/// [`auth::CurrentUser`]), así que un handler protegido sin ella no compila.
+/// Authentication is not added here: it travels in the state of each router that uses it (see
+/// [`auth::CurrentUser`]), so a protected handler without it does not compile.
 pub struct Application {
     router: Router,
     openapi: OpenApi,
@@ -93,9 +100,9 @@ impl Application {
         }
     }
 
-    /// Sirve `server` en `/mcp`, con sus metadatos OAuth en
-    /// `/.well-known/oauth-protected-resource`. Las rutas MCP pasan por las mismas capas
-    /// comunes que la API y no aparecen en OpenAPI. Ver [`guides::mcp`].
+    /// Serves `server` at `/mcp`, with its OAuth metadata at
+    /// `/.well-known/oauth-protected-resource`. MCP routes go through the same common layers
+    /// as the API and do not appear in OpenAPI. See [`guides::mcp`].
     #[cfg(feature = "mcp")]
     pub fn with_mcp<U: auth::AuthenticatedUser>(mut self, server: mcp::McpServer<U>) -> Self {
         self.mcp = Some(server.into_mount());
@@ -104,8 +111,8 @@ impl Application {
 
     /// Build the complete HTTP router without opening a listener (e.g. for tests).
     ///
-    /// Incluye las capas comunes con sus valores por defecto y `/health`. `/health/ready`
-    /// solo lo añade [`run`], porque necesita el pool de PostgreSQL.
+    /// Includes the common layers with their default values and `/health`. `/health/ready`
+    /// is only added by [`run`], because it needs the PostgreSQL pool.
     pub fn into_router(self) -> Router {
         let meter = metrics::meter(metrics::METER_NAME);
         self.compose(&HttpConfiguration::default(), None, &meter)
@@ -127,8 +134,8 @@ impl Application {
             Some(mount) => router.merge(mount(http.cors_origins.as_deref().unwrap_or_default())),
             None => router,
         };
-        // Las capas solo afectan a las rutas ya registradas: las sondas de salud quedan
-        // fuera de las trazas por petición y del límite de tiempo general.
+        // Layers only affect routes already registered: the health probes stay outside
+        // per-request traces and the general timeout.
         let router =
             observability::apply_layers(router, http, meter).merge(health::liveness_router());
         match readiness {
@@ -138,12 +145,12 @@ impl Application {
     }
 }
 
-/// Construye los componentes declarados, compone la aplicación una vez y la sirve.
+/// Builds the declared components, composes the application once and serves it.
 ///
-/// Antes de llamar a `build_app` elige el runtime, valida la configuración de **todos** los
-/// componentes de `components` e instala el proveedor de métricas. Con [`components::Database`]
-/// comprueba además la conexión antes de servir. Sirve HTTP o atiende invocaciones de Lambda
-/// según el entorno; ver [`guides::components`] y [`guides::configuration`].
+/// Before calling `build_app` it chooses the runtime, validates the configuration of **all**
+/// components in `components` and installs the metrics provider. With [`components::Database`]
+/// it also checks the connection before serving. It serves HTTP or handles Lambda invocations
+/// depending on the environment; see [`guides::components`] and [`guides::configuration`].
 pub async fn run<D, C, A, M, F, Fut>(
     components: Components<D, C, A, M>,
     build_app: F,
@@ -157,9 +164,23 @@ where
     Fut: Future<Output = anyhow::Result<Application>>,
 {
     let (sources, tracing_layers) = components.into_parts();
-    observability::init_tracing(&LoggingConfiguration::from_env()?, tracing_layers)?;
+    let logging = LoggingConfiguration::from_env()?;
     let runtime = Runtime::from_env()?;
-    tracing::info!(runtime = runtime.name(), "Runtime seleccionado");
+    // Before the subscriber: the trace layer has to be part of it.
+    #[cfg(feature = "otel")]
+    let mut telemetry = telemetry::Telemetry::from_env(runtime.is_lambda())?;
+    #[cfg(feature = "otel")]
+    let tracing_layers = {
+        let mut layers = tracing_layers;
+        layers.extend(
+            telemetry
+                .as_ref()
+                .and_then(telemetry::Telemetry::tracing_layer),
+        );
+        layers
+    };
+    observability::init_tracing(&logging, tracing_layers)?;
+    tracing::info!(runtime = runtime.name(), "Runtime selected");
 
     let resources = Resources::<D, C, A, M>::build(
         &Context {
@@ -168,23 +189,23 @@ where
         sources,
     )?;
     let http = HttpConfiguration::from_env(&runtime)?;
-    // Antes de build_app: los Meter que obtenga la aplicación usan ya este proveedor.
+    // Before build_app: the application's `Meter`s already use this provider.
     #[cfg(feature = "otel")]
-    let metrics_provider = metrics::provider::init(runtime.is_lambda())?;
+    match &mut telemetry {
+        Some(telemetry) => telemetry.start()?,
+        None => tracing::info!("OpenTelemetry disabled by OTEL_SDK_DISABLED"),
+    }
     let declared = resources.observer();
     tracing::info!(
         components = declared.names().join(","),
-        "Componentes declarados"
+        "Declared components"
     );
 
     let application = build_app(resources)
         .await
         .map_err(Error::from_application)?;
     for component in declared.unused() {
-        tracing::warn!(
-            component,
-            "Componente declarado pero no usado por build_app"
-        );
+        tracing::warn!(component, "Component declared but not used by build_app");
     }
     let pool = declared.database_pool();
     let meter = metrics::meter(metrics::METER_NAME);
@@ -202,11 +223,10 @@ where
             .map_err(Error::Runtime)?,
         #[cfg(feature = "runtime-lambda")]
         Runtime::Lambda => {
-            // Con `otel`, se exporta al terminar cada invocación (ver `lambda`).
+            // With `otel`, metrics and spans are exported at the end of each invocation (see
+            // `lambda`).
             #[cfg(feature = "otel")]
-            let flush = metrics_provider
-                .as_ref()
-                .map(metrics::provider::MetricsProvider::flusher);
+            let flush = telemetry.as_ref().map(telemetry::Telemetry::flusher);
             #[cfg(not(feature = "otel"))]
             let flush = None;
             lambda::run(router, flush).await.map_err(Error::Runtime)?;
@@ -217,8 +237,8 @@ where
         pool.close();
     }
     #[cfg(feature = "otel")]
-    if let Some(provider) = metrics_provider {
-        provider.shutdown().await;
+    if let Some(telemetry) = telemetry {
+        telemetry.shutdown().await;
     }
     Ok(())
 }

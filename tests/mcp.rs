@@ -1,5 +1,5 @@
-//! Servidor MCP completo: autorización, protocolo, entrada y errores. Cada prueba intenta
-//! acceder sin permiso o con datos que no corresponden.
+//! Full MCP server: authorization, protocol, input and errors. Each test tries to access
+//! without permission or with data that does not belong.
 
 use std::sync::Arc;
 
@@ -59,13 +59,13 @@ async fn whoami(_: (), user: Arc<User>, _: NoInput) -> Result<User, ApplicationE
     Ok((*user).clone())
 }
 
-/// El propietario sale siempre del usuario, aunque la entrada traiga otro.
+/// The owner always comes from the user, even if the input carries another.
 async fn search(_: (), user: Arc<User>, input: Search) -> Result<Owner, ApplicationError> {
     match input.name.as_str() {
         "missing" => Err(ApplicationError::NotFound),
         "conflict" => Err(ApplicationError::Conflict {
             code: "name_taken",
-            message: "El nombre ya existe",
+            message: "The name already exists",
         }),
         "broken" => Err(ApplicationError::Internal(wx_api::anyhow::anyhow!(
             "detalle interno secreto"
@@ -79,8 +79,8 @@ async fn search(_: (), user: Arc<User>, input: Search) -> Result<Owner, Applicat
 
 fn tools() -> Tools<User> {
     Tools::new()
-        .tool(Tool::read_only("whoami", "Usuario autenticado", (), whoami).title("Quién soy"))
-        .tool(Tool::read_only("search", "Busca por nombre", (), search))
+        .tool(Tool::read_only("whoami", "Authenticated user", (), whoami).title("Who am I"))
+        .tool(Tool::read_only("search", "Searches by name", (), search))
 }
 
 fn rpc(method: &str, params: Value) -> Value {
@@ -109,7 +109,7 @@ async fn anonymous_requests_get_the_oauth_challenge() {
         challenge(&response),
         format!("Bearer resource_metadata=\"{METADATA}\", scope=\"mcp:read\"")
     );
-    // También la llamada a una tool y los métodos que no son POST.
+    // Also the tool call and the methods other than POST.
     let call = testing::request(None, rpc("tools/call", json!({ "name": "whoami" })));
     assert_eq!(client.send(call).await.status(), StatusCode::UNAUTHORIZED);
     let get = Request::get("/mcp")
@@ -172,7 +172,7 @@ async fn other_hosts_and_browser_origins_are_rejected_before_the_token() {
         "host_not_allowed"
     );
 
-    // Sin CORS_ALLOWED_ORIGINS, ningún navegador puede llamar, aunque tenga token.
+    // Without CORS_ALLOWED_ORIGINS, no browser can call, even with a token.
     let mut browser = list_request(Some(testing::TOKEN));
     browser
         .headers_mut()
@@ -228,7 +228,7 @@ async fn initialize_and_tools_list_describe_read_only_tools() {
     let names: Vec<_> = tools.iter().map(|tool| tool["name"].clone()).collect();
     assert_eq!(names, ["whoami", "search"]);
     let whoami = &tools[0];
-    assert_eq!(whoami["title"], "Quién soy");
+    assert_eq!(whoami["title"], "Who am I");
     assert_eq!(whoami["annotations"]["readOnlyHint"], true);
     assert_eq!(whoami["annotations"]["destructiveHint"], false);
     assert_eq!(whoami["inputSchema"]["additionalProperties"], false);
@@ -245,9 +245,7 @@ async fn tools_receive_the_user_of_the_token() {
         output.content,
         json!({ "id": ana().id, "email": "ana@example.com" })
     );
-    let output = client
-        .call_tool("search", json!({ "name": "lámpara" }))
-        .await;
+    let output = client.call_tool("search", json!({ "name": "lamp" })).await;
     assert_eq!(output.content["owner_id"], json!(ana().id));
 }
 
@@ -256,7 +254,7 @@ async fn arguments_cannot_choose_the_owner_or_carry_unknown_fields() {
     let client = McpTestClient::authenticated(ana(), tools());
     let other = uuid::Uuid::from_u128(2);
     for arguments in [
-        json!({ "name": "lámpara", "owner_id": other }),
+        json!({ "name": "lamp", "owner_id": other }),
         json!({ "owner_id": other }),
         json!({ "name": 42 }),
     ] {
@@ -307,7 +305,8 @@ async fn unknown_tools_are_protocol_errors() {
     assert!(response.get("result").is_none());
 }
 
-/// En 2026-07-28 no hay `initialize` ni sesión: cada petición lleva versión y capacidades.
+/// In 2026-07-28 there is no `initialize` or session: each request carries version and
+/// capabilities.
 #[tokio::test]
 async fn stateless_protocol_works_without_initialize() {
     let client = McpTestClient::authenticated(ana(), tools());

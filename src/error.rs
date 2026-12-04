@@ -1,43 +1,43 @@
-//! Errores que origina `wx_api`.
+//! Errors originated by `wx_api`.
 //!
-//! - [`Error`]: arranque ([`crate::run`]) y constructores que acceden a la red o la base de
-//!   datos. Sus variantes distinguen qué hacer: corregir la configuración o reintentar.
-//! - [`ConfigError`]: configuración ausente o inválida, sin el valor recibido.
+//! - [`Error`]: startup ([`crate::run`]) and constructors that access the network or the
+//!   database. Its variants tell what to do: fix the configuration or retry.
+//! - [`ConfigError`]: missing or invalid configuration, without the received value.
 //!
-//! Los errores técnicos que la aplicación produce (repositorios, resolvers, `build_app`)
-//! viajan como [`anyhow::Error`]: la biblioteca no conoce sus tipos y solo los registra o los
-//! traduce a `500`/`503`. Ver [`guides::errors`](crate::guides::errors).
+//! Technical errors produced by the application (repositories, resolvers, `build_app`)
+//! travel as [`anyhow::Error`]: the library does not know their types and only logs them or
+//! translates them to `500`/`503`. See [`guides::errors`](crate::guides::errors).
 
 use std::{borrow::Cow, error::Error as StdError, fmt};
 
-/// Error de arranque de [`crate::run`] y de los constructores de la biblioteca.
+/// Startup error of [`crate::run`] and of the library's constructors.
 ///
-/// `Debug` muestra el mensaje, la cadena de causas (sin datos de filas de PostgreSQL) y el
-/// backtrace si se capturó (`RUST_LIB_BACKTRACE=1`), para que `main` pueda devolverlo tal cual.
+/// `Debug` shows the message, the cause chain (without PostgreSQL row data) and the
+/// backtrace if captured (`RUST_LIB_BACKTRACE=1`), so `main` can return it as is.
 #[derive(thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// Configuración ausente o inválida: corregirla; reintentar no sirve.
+    /// Missing or invalid configuration: fix it; retrying does not help.
     #[error(transparent)]
     Configuration(#[from] ConfigError),
-    /// PostgreSQL no respondió al comprobar la conexión. Puede ser temporal.
-    #[error("PostgreSQL no está disponible")]
+    /// PostgreSQL did not respond when checking the connection. It may be temporary.
+    #[error("PostgreSQL unavailable")]
     DatabaseUnavailable(#[source] anyhow::Error),
-    /// El emisor de tokens no respondió o su JWKS no tiene claves válidas para la configuración.
-    #[error("El servicio de autenticación no está disponible")]
+    /// The token issuer did not respond or its JWKS has no valid keys for the configuration.
+    #[error("Authentication service unavailable")]
     AuthenticationUnavailable(#[source] anyhow::Error),
-    /// Error propio de la aplicación al arrancar: lo devolvió `build_app` o el `main` lo
-    /// envolvió (`.map_err(wx_api::Error::Application)`, p. ej. al leer secretos).
-    #[error("La aplicación no pudo arrancar")]
+    /// The application's own startup error: returned by `build_app` or wrapped by `main`
+    /// (`.map_err(wx_api::Error::Application)`, e.g. when reading secrets).
+    #[error("The application failed to start")]
     Application(#[source] anyhow::Error),
-    /// Fallo del runtime: abrir el puerto, instalar las señales o el bucle de Lambda.
-    #[error("El runtime falló")]
+    /// Runtime failure: opening the port, installing the signal handlers or the Lambda loop.
+    #[error("The runtime failed")]
     Runtime(#[source] anyhow::Error),
 }
 
 impl Error {
-    /// Clasifica el error de `build_app`: si viene de la biblioteca (por ejemplo, de
-    /// `auth_service`), conserva su variante.
+    /// Classifies the error from `build_app`: if it comes from the library (for example, from
+    /// `auth_service`), it keeps its variant.
     pub(crate) fn from_application(error: anyhow::Error) -> Self {
         match error.downcast::<Self>() {
             Ok(error) => error,
@@ -64,7 +64,7 @@ impl fmt::Debug for Error {
         write!(formatter, "{self}")?;
         let mut cause = self.source();
         if cause.is_some() {
-            write!(formatter, "\n\nCausas:")?;
+            write!(formatter, "\n\nCauses:")?;
         }
         while let Some(current) = cause {
             write!(formatter, "\n  - {}", describe_cause(current))?;
@@ -79,7 +79,7 @@ impl fmt::Debug for Error {
     }
 }
 
-/// Configuración ausente o inválida. El mensaje nunca incluye el valor recibido.
+/// Missing or invalid configuration. The message never includes the received value.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
 #[non_exhaustive]
@@ -103,14 +103,14 @@ impl ConfigError {
         }
     }
 
-    /// Variable de entorno afectada (`DATABASE_URL`, `AUTH_ISSUER`…), también cuando el valor
-    /// se configuró desde código con su equivalente. `None` si no corresponde a una sola.
+    /// Affected environment variable (`DATABASE_URL`, `AUTH_ISSUER`…), also when the value
+    /// was configured from code with its equivalent. `None` if it does not map to a single one.
     pub fn setting(&self) -> Option<&'static str> {
         self.setting
     }
 }
 
-/// Como `ensure!`, con un [`ConfigError`] asociado a la variable `$setting`.
+/// Like `ensure!`, with a [`ConfigError`] tied to the `$setting` variable.
 macro_rules! ensure_config {
     ($condition:expr, $setting:literal, $($message:tt)+) => {
         if !$condition {
@@ -120,14 +120,14 @@ macro_rules! ensure_config {
 }
 pub(crate) use ensure_config;
 
-/// Cadena de causas de un error técnico, como `{error:#}` pero sin datos de filas: de los
-/// errores de PostgreSQL se omiten `DETAIL`, `HINT` y el contexto, que pueden contener
-/// valores (`Key (email)=(ana@example.com) already exists`).
+/// Cause chain of a technical error, like `{error:#}` but without row data: for
+/// PostgreSQL errors, `DETAIL`, `HINT` and the context are omitted, since they may contain
+/// values (`Key (email)=(ana@example.com) already exists`).
 pub(crate) fn describe(error: &anyhow::Error) -> String {
     describe_chain(error.as_ref())
 }
 
-/// Como [`describe`], para cualquier error (p. ej. [`Error`]).
+/// Like [`describe`], for any error (e.g. [`Error`]).
 pub(crate) fn describe_chain(error: &(dyn StdError + 'static)) -> String {
     let mut parts = Vec::new();
     let mut cause = Some(error);
@@ -145,8 +145,8 @@ fn describe_cause(cause: &(dyn StdError + 'static)) -> String {
     }
 }
 
-/// Severidad, SQLSTATE y, si los hay, restricción, tabla y columna. El mensaje se omite en los
-/// errores de datos (clase `22`), cuyo texto puede incluir el valor rechazado.
+/// Severity, SQLSTATE and, if present, constraint, table and column. The message is omitted for
+/// data errors (class `22`), whose text may include the rejected value.
 fn describe_db_error(error: &tokio_postgres::error::DbError) -> String {
     let code = error.code().code();
     let mut text = if code.starts_with("22") {
@@ -176,13 +176,13 @@ mod tests {
 
     #[test]
     fn config_errors_keep_their_setting_through_anyhow() {
-        // `build_app` puede devolver con `?` un ConfigError de la biblioteca.
-        let wrapped = anyhow::Error::from(ConfigError::of("DATABASE_URL", "falta"));
+        // `build_app` can return a library ConfigError with `?`.
+        let wrapped = anyhow::Error::from(ConfigError::of("DATABASE_URL", "missing"));
         let Error::Configuration(error) = Error::from_application(wrapped) else {
-            panic!("debía conservar la variante de configuración");
+            panic!("should keep the configuration variant");
         };
         assert_eq!(error.setting(), Some("DATABASE_URL"));
-        assert_eq!(error.to_string(), "falta");
+        assert_eq!(error.to_string(), "missing");
     }
 
     #[test]
@@ -193,27 +193,27 @@ mod tests {
             Error::from_application(library),
             Error::AuthenticationUnavailable(_)
         ));
-        let config = anyhow::Error::from(ConfigError::of("CURSOR_HMAC_KEY", "inválida"));
+        let config = anyhow::Error::from(ConfigError::of("CURSOR_HMAC_KEY", "invalid"));
         assert!(matches!(
             Error::from_application(config),
             Error::Configuration(error) if error.setting() == Some("CURSOR_HMAC_KEY")
         ));
         assert!(matches!(
-            Error::from_application(anyhow::anyhow!("propio")),
+            Error::from_application(anyhow::anyhow!("own")),
             Error::Application(_)
         ));
     }
 
     #[test]
     fn debug_lists_causes_without_backtrace_by_default() {
-        let error = Error::Application(anyhow::anyhow!("raíz").context("creando repositorio"));
+        let error = Error::Application(anyhow::anyhow!("root").context("creating repository"));
         let debug = format!("{error:?}");
         assert!(
-            debug.starts_with("La aplicación no pudo arrancar\n\nCausas:"),
+            debug.starts_with("The application failed to start\n\nCauses:"),
             "{debug}"
         );
         assert!(
-            debug.contains("  - creando repositorio\n  - raíz"),
+            debug.contains("  - creating repository\n  - root"),
             "{debug}"
         );
     }

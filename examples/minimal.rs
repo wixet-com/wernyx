@@ -42,11 +42,11 @@ impl UserResolver for LocalResolver {
     path = "/me",
     security(("bearerAuth" = [])),
     responses(
-        (status = 200, description = "Usuario resuelto por la aplicación", body = String),
-        (status = 401, description = "Credencial ausente o inválida", body = ApiErrorResponse),
-        (status = 403, description = "Usuario local no resuelto", body = ApiErrorResponse),
-        (status = 500, description = "Error interno", body = ApiErrorResponse),
-        (status = 503, description = "Autenticación no disponible", body = ApiErrorResponse)
+        (status = 200, description = "User resolved by the application", body = String),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorResponse),
+        (status = 403, description = "Local user not resolved", body = ApiErrorResponse),
+        (status = 500, description = "Internal error", body = ApiErrorResponse),
+        (status = 503, description = "Authentication unavailable", body = ApiErrorResponse)
     )
 )]
 async fn me(CurrentUser(user): CurrentUser<LocalUser>) -> String {
@@ -57,11 +57,11 @@ async fn me(CurrentUser(user): CurrentUser<LocalUser>) -> String {
 #[openapi(paths(me), modifiers(&BearerAuth))]
 struct ExampleApi;
 
-/// Solo autenticación: sin `DATABASE_URL` ni `CURSOR_HMAC_KEY`.
+/// Authentication only: no `DATABASE_URL` or `CURSOR_HMAC_KEY`.
 async fn build_app(resources: Resources<(), (), Auth>) -> anyhow::Result<Application> {
     let auth = resources.auth_service(LocalResolver).await?;
-    // `/health`, `/health/ready` y `/openapi.json` los añade wx-api. `CurrentUser` toma la
-    // autenticación del estado: sin `.with_state(auth)` no compilaría.
+    // wx-api adds `/health`, `/health/ready` and `/openapi.json`. `CurrentUser` takes the
+    // authentication from the state: without `.with_state(auth)` it would not compile.
     let router = Router::new().route("/me", get(me)).with_state(auth);
     let openapi = ExampleApi::openapi();
 

@@ -1,8 +1,8 @@
-//! Trazas estructuradas, identificador de petición, límite de tiempo y captura de pánicos.
+//! Structured traces, request ID, timeout and panic capture.
 //!
-//! Las trazas registran método, ruta, estado, latencia, identificador de petición y UUID
-//! local del usuario hidratado. Nunca registran cabeceras, query string ni cuerpos: pueden
-//! contener credenciales, cursores o datos personales.
+//! Traces record the method, route, status, latency, request ID and the local UUID
+//! of the hydrated user. They never record headers, query strings or bodies: these may
+//! contain credentials, cursors or personal data.
 
 use std::{any::Any, time::Duration};
 
@@ -30,15 +30,15 @@ use crate::{
     metrics::{HttpMetrics, record_http},
 };
 
-/// Cabecera que transporta el identificador de correlación de cada petición.
+/// Header that carries each request's correlation ID.
 pub const REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
 
 const MAX_REQUEST_ID_LENGTH: usize = 128;
 
-/// Identificador de correlación disponible en las extensiones de la petición.
+/// Correlation ID available in the request extensions.
 ///
-/// Se reutiliza el valor de `x-request-id` recibido si es corto y seguro; si no, se genera
-/// uno nuevo. Sirve para correlacionar trazas, no identifica ni autentica al cliente.
+/// The received `x-request-id` value is reused if it is short and safe; otherwise a new
+/// one is generated. It correlates traces; it does not identify or authenticate the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestId(String);
 
@@ -55,18 +55,18 @@ fn is_valid_request_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
 }
 
-/// Instala el subscriber global con los logs del core y las capas de la aplicación. Si la
-/// aplicación ya instaló uno propio, se respeta y `extra_layers` no se usan.
+/// Installs the global subscriber with the core's logs and the application's layers. If the
+/// application already installed its own, it is kept and `extra_layers` are not used.
 pub(crate) fn init_tracing(
     config: &LoggingConfiguration,
     extra_layers: Vec<TracingLayer>,
 ) -> Result<(), ConfigError> {
     let builder = EnvFilter::builder().with_default_directive(LevelFilter::INFO.into());
     let filter = match config.filter.as_deref() {
-        // No incluir las directivas recibidas ni el error del parser en el mensaje.
+        // Do not include the received directives or the parser error in the message.
         Some(directives) => builder
             .parse(directives)
-            .map_err(|_| ConfigError::of("RUST_LOG", "RUST_LOG contiene directivas inválidas"))?,
+            .map_err(|_| ConfigError::of("RUST_LOG", "RUST_LOG contains invalid directives"))?,
         None => builder.parse_lossy(""),
     };
     let ansi = std::io::IsTerminal::is_terminal(&std::io::stdout());
@@ -77,8 +77,8 @@ pub(crate) fn init_tracing(
     Ok(())
 }
 
-/// Registro → capas de la aplicación → filtro de `RUST_LOG` → logs. El `EnvFilter` actúa
-/// como filtro global: ninguna capa recibe lo que `RUST_LOG` descarta.
+/// Registry → application layers → `RUST_LOG` filter → logs. The `EnvFilter` acts as a
+/// global filter: no layer receives what `RUST_LOG` discards.
 fn build_subscriber<W>(
     format: LogFormat,
     filter: EnvFilter,
@@ -91,8 +91,8 @@ where
 {
     use tracing_subscriber::layer::SubscriberExt;
 
-    // Una lista vacía de capas declara `Interest::never` para todos los callsites y apagaría
-    // también los logs: solo se añade si la aplicación aportó alguna.
+    // An empty list of layers declares `Interest::never` for every callsite and would also
+    // turn off the logs: it is only added if the application provided some.
     let extra_layers = (!extra_layers.is_empty()).then_some(extra_layers);
     let base = tracing_subscriber::registry()
         .with(extra_layers)
@@ -111,7 +111,7 @@ where
     }
 }
 
-/// Registra los pánicos (incluidos los de tareas en segundo plano) como eventos estructurados.
+/// Records panics (including those in background tasks) as structured events.
 fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let location = info
@@ -119,8 +119,8 @@ fn install_panic_hook() {
             .map(|location| format!("{}:{}", location.file(), location.line()));
         tracing::error!(
             panic = panic_message(info.payload()),
-            location = location.as_deref().unwrap_or("desconocida"),
-            "Pánico"
+            location = location.as_deref().unwrap_or("unknown"),
+            "Panic"
         );
     }));
 }
@@ -130,15 +130,15 @@ fn panic_message(payload: &(dyn Any + Send)) -> &str {
         .downcast_ref::<&str>()
         .copied()
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("sin mensaje")
+        .unwrap_or("no message")
 }
 
-/// Aplica las capas comunes a todas las rutas registradas hasta este momento.
+/// Applies the common layers to every route registered so far.
 ///
-/// Orden de fuera hacia dentro: CORS → identificador de petición → métricas → traza →
-/// captura de pánicos → límite de tiempo → rutas. Así las métricas y la traza registran
-/// también los 500 por pánico y los rechazos por tiempo, todas las respuestas llevan
-/// `x-request-id` y las cabeceras CORS, y los preflight se responden sin llegar a la API.
+/// Order from outside in: CORS → request ID → metrics → trace → panic capture →
+/// timeout → routes. This way metrics and the trace also record panic 500s and
+/// timeout rejections, every response carries `x-request-id` and the CORS headers,
+/// and preflight requests are answered without reaching the API.
 pub(crate) fn apply_layers(router: Router, config: &HttpConfiguration, meter: &Meter) -> Router {
     let router = router
         .layer(middleware::from_fn_with_state(
@@ -146,17 +146,13 @@ pub(crate) fn apply_layers(router: Router, config: &HttpConfiguration, meter: &M
             enforce_timeout,
         ))
         .layer(CatchPanicLayer::custom(|_payload: Box<dyn Any + Send>| {
-            // El hook de pánico ya registró el detalle; aquí solo se responde.
+            // The panic hook already logged the details; here we only respond.
             internal_error_response()
         }))
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(make_span)
-                .on_response(
-                    DefaultOnResponse::new()
-                        .level(Level::INFO)
-                        .latency_unit(tower_http::LatencyUnit::Millis),
-                )
+                .on_response(on_response)
                 .on_failure(
                     DefaultOnFailure::new()
                         .level(Level::ERROR)
@@ -174,10 +170,10 @@ pub(crate) fn apply_layers(router: Router, config: &HttpConfiguration, meter: &M
     }
 }
 
-/// Política CORS para clientes de navegador con token Bearer.
+/// CORS policy for browser clients with a Bearer token.
 ///
-/// Sin credenciales de navegador (`Access-Control-Allow-Credentials`): la autenticación va
-/// en `Authorization`, no en cookies. Los métodos y cabeceras son los que usa la API.
+/// No browser credentials (`Access-Control-Allow-Credentials`): authentication goes in
+/// `Authorization`, not in cookies. The methods and headers are the ones the API uses.
 fn cors_layer(origins: &[HeaderValue]) -> CorsLayer {
     use axum::http::{Method, header};
     CorsLayer::new()
@@ -193,12 +189,12 @@ fn cors_layer(origins: &[HeaderValue]) -> CorsLayer {
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
             REQUEST_ID_HEADER,
-            // Cabeceras de MCP (Streamable HTTP) para clientes de navegador.
+            // MCP (Streamable HTTP) headers for browser clients.
             HeaderName::from_static("mcp-protocol-version"),
             HeaderName::from_static("mcp-method"),
             HeaderName::from_static("mcp-name"),
         ])
-        // `WWW-Authenticate` indica a un cliente MCP dónde obtener el token.
+        // `WWW-Authenticate` tells an MCP client where to obtain the token.
         .expose_headers([REQUEST_ID_HEADER, header::WWW_AUTHENTICATE])
         .max_age(Duration::from_secs(600))
 }
@@ -208,19 +204,43 @@ fn make_span(request: &Request) -> tracing::Span {
         .extensions()
         .get::<RequestId>()
         .map_or("-", RequestId::as_str);
-    // La plantilla de ruta tiene cardinalidad baja; la ruta concreta ayuda a depurar.
+    // The route template has low cardinality; the concrete path helps debugging.
     let route = request
         .extensions()
         .get::<MatchedPath>()
         .map_or("-", MatchedPath::as_str);
-    tracing::info_span!(
+    // The `otel.*`, `http.*` and `trace_id` fields are only recorded when traces are exported
+    // (see `crate::telemetry`); empty fields do not appear in the logs.
+    let span = tracing::info_span!(
         "http_request",
         method = %request.method(),
         route,
         path = request.uri().path(),
         request_id,
         user_id = field::Empty,
-    )
+        trace_id = field::Empty,
+        "otel.name" = field::Empty,
+        "otel.kind" = field::Empty,
+        "otel.status_code" = field::Empty,
+        "http.request.method" = field::Empty,
+        "http.route" = field::Empty,
+        "http.response.status_code" = field::Empty,
+    );
+    #[cfg(feature = "otel")]
+    crate::telemetry::link_request(&span, request, route);
+    span
+}
+
+/// Logs the response like `tower_http` does and, if the span is exported, records its status.
+fn on_response(response: &Response, latency: Duration, span: &tracing::Span) {
+    use tower_http::trace::OnResponse as _;
+
+    DefaultOnResponse::new()
+        .level(Level::INFO)
+        .latency_unit(tower_http::LatencyUnit::Millis)
+        .on_response(response, latency, span);
+    #[cfg(feature = "otel")]
+    crate::telemetry::record_response(span, response.status());
 }
 
 async fn assign_request_id(mut request: Request, next: Next) -> Response {
@@ -231,7 +251,7 @@ async fn assign_request_id(mut request: Request, next: Next) -> Response {
         .filter(|value| is_valid_request_id(value))
         .map(str::to_owned);
     let id = received.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    // Ambos orígenes son ASCII visible validado; la conversión no puede fallar.
+    // Both origins are validated visible ASCII; the conversion cannot fail.
     let header = HeaderValue::from_str(&id).ok();
     if let Some(header) = &header {
         request
@@ -252,14 +272,14 @@ async fn enforce_timeout(State(limit): State<Duration>, request: Request, next: 
         Err(_) => {
             tracing::warn!(
                 timeout_ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX),
-                "La petición superó el tiempo máximo"
+                "Request exceeded the time limit"
             );
             ApiError::RequestTimeout.into_response()
         }
     }
 }
 
-/// Anota el UUID local del usuario hidratado en la traza de la petición en curso.
+/// Records the hydrated user's local UUID in the trace of the current request.
 pub(crate) fn record_user_id(id: uuid::Uuid) {
     tracing::Span::current().record("user_id", field::display(id));
 }
@@ -285,7 +305,7 @@ mod tests {
                 "/panic",
                 get(|| async {
                     if true {
-                        panic!("fallo de prueba");
+                        panic!("test failure");
                     }
                     "unreachable"
                 }),
@@ -460,7 +480,7 @@ mod tests {
         assert_eq!(response.headers()[&REQUEST_ID_HEADER], "gw-123.abc:def_9");
 
         for unsafe_id in [
-            "con espacios",
+            "with spaces",
             "a\"b",
             &"x".repeat(MAX_REQUEST_ID_LENGTH + 1),
         ] {
@@ -504,10 +524,10 @@ mod tests {
         assert!(response.headers().contains_key(&REQUEST_ID_HEADER));
         let body = body_json(response).await;
         assert_eq!(body["code"], "internal_error");
-        assert!(!body.to_string().contains("fallo de prueba"));
+        assert!(!body.to_string().contains("test failure"));
     }
 
-    /// Escritor en memoria para inspeccionar los logs que produciría producción.
+    /// In-memory writer to inspect the logs production would emit.
     #[derive(Clone, Default)]
     struct CapturedLogs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -530,7 +550,7 @@ mod tests {
         }
     }
 
-    /// Cuenta los eventos por nivel que recibe.
+    /// Counts the events it receives per level.
     #[derive(Clone, Default)]
     struct CountingLayer(std::sync::Arc<std::sync::Mutex<Vec<Level>>>);
 
@@ -562,8 +582,8 @@ mod tests {
             ],
         );
         tracing::subscriber::with_default(subscriber, || {
-            tracing::info!("descartado por RUST_LOG");
-            tracing::warn!("aviso");
+            tracing::info!("filtered out by RUST_LOG");
+            tracing::warn!("warning");
             tracing::error!("error");
         });
 
@@ -573,9 +593,9 @@ mod tests {
         assert_eq!(
             output.lines().count(),
             2,
-            "los logs del core siguen: {output}"
+            "core logs still go through: {output}"
         );
-        assert!(!output.contains("descartado"));
+        assert!(!output.contains("filtered out"));
     }
 
     #[test]
@@ -597,11 +617,11 @@ mod tests {
                 layers,
             );
             tracing::subscriber::with_default(subscriber, || {
-                tracing::info!("informativo");
+                tracing::info!("informational");
                 tracing::error!("error");
             });
             let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-            assert_eq!(output.lines().count(), 2, "con {extra} capas: {output}");
+            assert_eq!(output.lines().count(), 2, "with {extra} layers: {output}");
             assert_eq!(errors.0.lock().unwrap().len(), extra);
         }
     }
@@ -651,10 +671,10 @@ mod tests {
     async fn json_logs_correlate_request_and_user_without_leaking_query_or_headers() {
         let user_id = uuid::Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0042);
         let logs = CapturedLogs::default();
-        // Con un único dispatcher registrado, tracing calcula el interés de cada callsite nuevo
-        // con el subscriber del hilo que lo registra: un test paralelo sin subscriber dejaría
-        // desactivados globalmente los eventos de tower-http. Un segundo dispatcher vivo obliga
-        // a calcularlo con todos los registrados, incluido el de este test.
+        // With a single registered dispatcher, tracing computes each new callsite's interest
+        // with the subscriber of the thread that registers it: a parallel test without a
+        // subscriber would globally disable tower-http events. A second live dispatcher forces
+        // it to be computed with all registered ones, including this test's.
         let _second_dispatcher =
             tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
         let _guard = tracing::subscriber::set_default(build_subscriber(
@@ -664,7 +684,7 @@ mod tests {
             false,
             Vec::new(),
         ));
-        // Recalcula los callsites que otros tests registraron antes sin subscriber.
+        // Recomputes the callsites other tests registered earlier without a subscriber.
         tracing::callsite::rebuild_interest_cache();
         let router = crate::Application::new(
             Router::new()
@@ -717,7 +737,7 @@ mod tests {
         let response_event = events
             .iter()
             .find(|event| event["message"] == "finished processing request")
-            .unwrap_or_else(|| panic!("sin evento de respuesta: {output}"));
+            .unwrap_or_else(|| panic!("no response event: {output}"));
         assert_eq!(response_event["status"], 200);
         assert!(response_event["latency"].is_string());
         let span = &response_event["span"];
@@ -735,12 +755,12 @@ mod tests {
         ] {
             assert!(
                 !output.contains(secret),
-                "{secret} aparece en los logs: {output}"
+                "{secret} appears in the logs: {output}"
             );
         }
         assert!(
             !output.contains("/health"),
-            "las sondas no deben trazarse: {output}"
+            "probes must not be traced: {output}"
         );
     }
 }

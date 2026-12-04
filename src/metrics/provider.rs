@@ -1,5 +1,5 @@
-//! Proveedor OpenTelemetry de la feature `otel`, con exportador OTLP/HTTP (protobuf) o
-//! CloudWatch EMF según `OTEL_METRICS_EXPORTER`.
+//! OpenTelemetry provider for the `otel` feature, with an OTLP/HTTP (protobuf) or
+//! CloudWatch EMF exporter depending on `OTEL_METRICS_EXPORTER`.
 
 use std::time::Duration;
 
@@ -9,34 +9,34 @@ use opentelemetry_sdk::{Resource, metrics::SdkMeterProvider};
 
 use crate::error::{ConfigError, ensure_config};
 
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Espera máxima del envío al terminar una invocación de Lambda. Con un collector local tarda
-/// alrededor de un milisegundo; el límite evita que un destino caído retenga cada invocación.
+/// Maximum wait for the export at the end of a Lambda invocation. With a local collector it takes
+/// around one millisecond; the limit keeps a down destination from holding up every invocation.
 #[cfg(feature = "runtime-lambda")]
-const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Proveedor instalado globalmente; [`MetricsProvider::shutdown`] exporta lo pendiente.
+/// Globally installed provider; [`MetricsProvider::shutdown`] exports whatever is pending.
 pub(crate) struct MetricsProvider(SdkMeterProvider);
 
-/// Exportador elegido con `OTEL_METRICS_EXPORTER`.
+/// Exporter chosen with `OTEL_METRICS_EXPORTER`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Exporter {
-    /// OTLP/HTTP hacia un collector o backend (por defecto).
+    /// OTLP/HTTP to a collector or backend (default).
     Otlp,
-    /// CloudWatch EMF en stdout (ver [`super::emf`]).
+    /// CloudWatch EMF on stdout (see [`super::emf`]).
     Emf,
 }
 
 impl Exporter {
-    /// Selección única: un valor desconocido o una lista detienen el arranque, sin alternativa.
+    /// Single selection: an unknown value or a list stops startup, with no fallback.
     fn parse(value: &str) -> Result<Self, ConfigError> {
         match value.trim().to_ascii_lowercase().as_str() {
             "" | "otlp" => Ok(Self::Otlp),
             "emf" => Ok(Self::Emf),
             _ => Err(ConfigError::of(
                 "OTEL_METRICS_EXPORTER",
-                "OTEL_METRICS_EXPORTER debe ser otlp o emf; para no exportar, usar OTEL_SDK_DISABLED=true",
+                "OTEL_METRICS_EXPORTER must be otlp or emf; to disable exporting, use OTEL_SDK_DISABLED=true",
             )),
         }
     }
@@ -49,44 +49,23 @@ impl Exporter {
     }
 }
 
-/// Instala el proveedor global salvo con `OTEL_SDK_DISABLED=true`.
+/// Installs the global metrics provider for `resource` (see [`crate::telemetry`], which
+/// handles `OTEL_SDK_DISABLED` and `OTEL_SERVICE_NAME`).
 ///
-/// Exige `OTEL_SERVICE_NAME`: sin él, las series se publicarían como `unknown_service`; con
-/// EMF es además el namespace de CloudWatch. `OTEL_METRICS_EXPORTER` elige `otlp` (por
-/// defecto) o `emf`. Con OTLP, el destino, las cabeceras, el tiempo máximo y la temporalidad se
-/// leen de las variables estándar `OTEL_EXPORTER_OTLP_*`; EMF usa siempre temporalidad delta.
-/// El intervalo sale de `OTEL_METRIC_EXPORT_INTERVAL`. En Lambda, además, se exporta al
-/// terminar cada invocación (ver [`MetricsProvider::flusher`]).
-pub(crate) fn init(lambda: bool) -> Result<Option<MetricsProvider>, ConfigError> {
-    let disabled = std::env::var("OTEL_SDK_DISABLED").unwrap_or_default();
-    match disabled.trim().to_ascii_lowercase().as_str() {
-        "true" => {
-            tracing::info!("Métricas OpenTelemetry deshabilitadas por OTEL_SDK_DISABLED");
-            return Ok(None);
-        }
-        "" | "false" => {}
-        _ => {
-            return Err(ConfigError::of(
-                "OTEL_SDK_DISABLED",
-                "OTEL_SDK_DISABLED debe ser true o false",
-            ));
-        }
-    }
-    let service = std::env::var("OTEL_SERVICE_NAME").unwrap_or_default();
-    ensure_config!(
-        !service.trim().is_empty(),
-        "OTEL_SERVICE_NAME",
-        "Falta OTEL_SERVICE_NAME, necesaria con la feature otel"
-    );
-    let service = service.trim();
+/// `OTEL_METRICS_EXPORTER` chooses `otlp` (default) or `emf`. With OTLP, the destination,
+/// headers, timeout and temporality come from the standard `OTEL_EXPORTER_OTLP_*` variables;
+/// EMF always uses delta temporality and `service` as the CloudWatch namespace. The interval
+/// comes from `OTEL_METRIC_EXPORT_INTERVAL`. In Lambda, metrics are also exported at the end
+/// of each invocation (see [`MetricsProvider::flusher`]).
+pub(crate) fn init(resource: Resource, service: &str) -> Result<MetricsProvider, ConfigError> {
     let exporter = Exporter::parse(&std::env::var("OTEL_METRICS_EXPORTER").unwrap_or_default())?;
-    let builder = SdkMeterProvider::builder().with_resource(resource(lambda));
+    let builder = SdkMeterProvider::builder().with_resource(resource);
     let provider = match exporter {
         Exporter::Otlp => {
-            // Las cabeceras pueden contener claves del backend: no se registran ni el destino
-            // ni el error detallado del exportador.
+            // Headers may carry backend keys: neither the destination nor the exporter's
+            // detailed error is logged.
             let otlp = MetricExporter::builder().with_http().build().map_err(|_| {
-                ConfigError::new("Configuración OTLP inválida en OTEL_EXPORTER_OTLP_*")
+                ConfigError::new("Invalid OTLP configuration in OTEL_EXPORTER_OTLP_*")
             })?;
             builder.with_periodic_exporter(otlp).build()
         }
@@ -94,8 +73,8 @@ pub(crate) fn init(lambda: bool) -> Result<Option<MetricsProvider>, ConfigError>
             ensure_config!(
                 super::emf::printable_ascii(service, 255),
                 "OTEL_SERVICE_NAME",
-                "Con OTEL_METRICS_EXPORTER=emf, OTEL_SERVICE_NAME es el namespace de CloudWatch: \
-                 hasta 255 caracteres ASCII imprimibles"
+                "With OTEL_METRICS_EXPORTER=emf, OTEL_SERVICE_NAME is the CloudWatch namespace: \
+                 up to 255 printable ASCII characters"
             );
             builder
                 .with_periodic_exporter(super::emf::EmfExporter::stdout(service.to_owned()))
@@ -106,14 +85,14 @@ pub(crate) fn init(lambda: bool) -> Result<Option<MetricsProvider>, ConfigError>
     tracing::info!(
         service,
         exporter = exporter.name(),
-        "Métricas OpenTelemetry habilitadas"
+        "OpenTelemetry metrics enabled"
     );
-    Ok(Some(MetricsProvider(provider)))
+    Ok(MetricsProvider(provider))
 }
 
-/// Recurso del proceso: lo declarado en `OTEL_SERVICE_NAME` y `OTEL_RESOURCE_ATTRIBUTES`, más
-/// los atributos de [`default_attributes`] que no se hayan declarado.
-fn resource(lambda: bool) -> Resource {
+/// Process resource: what is declared in `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES`, plus
+/// the attributes from [`default_attributes`] that were not declared.
+pub(crate) fn resource(lambda: bool) -> Resource {
     let declared = Resource::builder().build();
     let missing: Vec<_> = default_attributes(lambda, |name| std::env::var(name).ok())
         .into_iter()
@@ -122,10 +101,10 @@ fn resource(lambda: bool) -> Resource {
     Resource::builder().with_attributes(missing).build()
 }
 
-/// `service.instance.id` único por proceso y, en Lambda, la descripción del entorno.
+/// `service.instance.id` unique per process and, in Lambda, the description of the environment.
 ///
-/// Cada contenedor o entorno de Lambda acumula sus propios contadores: sin un identificador,
-/// varios procesos escribirían en la misma serie y el backend vería saltos y reinicios.
+/// Each container or Lambda environment accumulates its own counters: without an identifier,
+/// several processes would write to the same series and the backend would see jumps and resets.
 fn default_attributes(lambda: bool, env: impl Fn(&str) -> Option<String>) -> Vec<KeyValue> {
     let mut attributes = vec![KeyValue::new(
         "service.instance.id",
@@ -137,8 +116,8 @@ fn default_attributes(lambda: bool, env: impl Fn(&str) -> Option<String>) -> Vec
     attributes
 }
 
-/// Convenciones semánticas `cloud.*` y `faas.*` a partir de las variables que define Lambda.
-/// `faas.instance` es el log stream del entorno: permite ir de una serie a sus logs.
+/// `cloud.*` and `faas.*` semantic conventions from the variables Lambda sets.
+/// `faas.instance` is the environment's log stream: it lets you go from a series to its logs.
 fn lambda_attributes(env: impl Fn(&str) -> Option<String>) -> Vec<KeyValue> {
     let mut attributes = vec![
         KeyValue::new("cloud.provider", "aws"),
@@ -155,7 +134,7 @@ fn lambda_attributes(env: impl Fn(&str) -> Option<String>) -> Vec<KeyValue> {
             attributes.push(KeyValue::new(key, value));
         }
     }
-    // Lambda la da en MiB; la convención la pide en bytes.
+    // Lambda gives it in MiB; the convention asks for bytes.
     if let Some(mebibytes) =
         present("AWS_LAMBDA_FUNCTION_MEMORY_SIZE").and_then(|v| v.parse::<i64>().ok())
     {
@@ -165,41 +144,41 @@ fn lambda_attributes(env: impl Fn(&str) -> Option<String>) -> Vec<KeyValue> {
 }
 
 impl MetricsProvider {
-    /// Tarea que exporta lo acumulado al terminar cada invocación de Lambda.
+    /// Task that exports what has accumulated at the end of each Lambda invocation.
     #[cfg(feature = "runtime-lambda")]
     pub fn flusher(&self) -> crate::lambda::Flush {
         let provider = self.0.clone();
         std::sync::Arc::new(move || Box::pin(flush(provider.clone(), FLUSH_TIMEOUT)))
     }
 
-    /// Exporta las métricas pendientes antes de terminar el proceso, con un límite de tiempo.
+    /// Exports pending metrics before the process exits, with a time limit.
     pub async fn shutdown(self) {
         let provider = self.0;
         let task = tokio::task::spawn_blocking(move || provider.shutdown());
         match tokio::time::timeout(SHUTDOWN_TIMEOUT, task).await {
             Ok(Ok(Ok(()))) => {}
             Ok(Ok(Err(error))) => {
-                tracing::warn!(error = %error, "No se pudieron exportar las últimas métricas");
+                tracing::warn!(error = %error, "Failed to export the final metrics");
             }
             Ok(Err(_)) | Err(_) => {
-                tracing::warn!("El cierre del exportador de métricas no terminó a tiempo");
+                tracing::warn!("Metrics exporter shutdown did not finish in time");
             }
         }
     }
 }
 
-/// Exporta sin esperar al intervalo. El exportador es bloqueante: se ejecuta fuera del hilo
-/// asíncrono y se espera como máximo `timeout`. Si no termina, la invocación acaba igualmente
-/// y lo pendiente sale en el siguiente envío.
+/// Exports without waiting for the interval. The exporter is blocking: it runs off the async
+/// thread and is awaited for at most `timeout`. If it does not finish, the invocation ends anyway
+/// and what is pending goes out in the next export.
 #[cfg(feature = "runtime-lambda")]
 async fn flush(provider: SdkMeterProvider, timeout: Duration) {
     let task = tokio::task::spawn_blocking(move || provider.force_flush());
     match tokio::time::timeout(timeout, task).await {
         Ok(Ok(Ok(()))) => {}
-        // Sin el detalle: puede incluir el destino del exportador.
-        Ok(Ok(Err(_))) => tracing::warn!("No se pudieron exportar las métricas de la invocación"),
+        // Without the detail: it may include the exporter's destination.
+        Ok(Ok(Err(_))) => tracing::warn!("Failed to export the invocation metrics"),
         Ok(Err(_)) | Err(_) => {
-            tracing::warn!("La exportación de métricas de la invocación no terminó a tiempo");
+            tracing::warn!("Invocation metrics export did not finish in time");
         }
     }
 }
@@ -261,7 +240,7 @@ mod tests {
         ] {
             assert_eq!(value(&attributes, key).as_deref(), Some(expected), "{key}");
         }
-        // Las variables ausentes o vacías no generan atributos.
+        // Missing or empty variables produce no attributes.
         let attributes = lambda_attributes(|name| (name == "AWS_REGION").then(String::new));
         assert_eq!(attributes.len(), 2);
     }
@@ -287,7 +266,7 @@ mod tests {
 
         use super::super::*;
 
-        /// Intervalo periódico mucho mayor que la prueba: solo exporta el envío explícito.
+        /// Periodic interval much longer than the test: only the explicit flush exports.
         const NEVER: Duration = Duration::from_secs(3600);
 
         fn provider_with<E: PushMetricExporter>(exporter: E) -> SdkMeterProvider {
@@ -302,8 +281,8 @@ mod tests {
             let exporter = InMemoryMetricExporter::default();
             let provider = provider_with(exporter.clone());
             provider
-                .meter("prueba")
-                .u64_counter("prueba.hechos")
+                .meter("test")
+                .u64_counter("test.events")
                 .build()
                 .add(1, &[]);
 
@@ -314,12 +293,12 @@ mod tests {
             assert!(
                 exported
                     .iter()
-                    .any(|resource| format!("{resource:?}").contains("prueba.hechos")),
-                "el envío de la invocación debe exportar lo acumulado"
+                    .any(|resource| format!("{resource:?}").contains("test.events")),
+                "the invocation flush must export what was accumulated"
             );
         }
 
-        /// Exportador que no responde a tiempo, como un collector caído.
+        /// Exporter that does not respond in time, like a down collector.
         #[derive(Clone)]
         struct Hanging(Arc<AtomicBool>);
 
@@ -345,8 +324,8 @@ mod tests {
             let started_export = Arc::new(AtomicBool::new(false));
             let provider = provider_with(Hanging(started_export.clone()));
             provider
-                .meter("prueba")
-                .u64_counter("prueba.hechos")
+                .meter("test")
+                .u64_counter("test.events")
                 .build()
                 .add(1, &[]);
 
@@ -355,11 +334,11 @@ mod tests {
 
             assert!(
                 started_export.load(Ordering::SeqCst),
-                "debe intentar exportar"
+                "must attempt to export"
             );
             assert!(
                 started.elapsed() < Duration::from_millis(1000),
-                "un destino caído no debe retener la invocación: {:?}",
+                "a down destination must not hold up the invocation: {:?}",
                 started.elapsed()
             );
         }

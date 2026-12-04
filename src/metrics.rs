@@ -1,15 +1,15 @@
-//! Métricas OpenTelemetry de HTTP y del pool de PostgreSQL.
+//! OpenTelemetry metrics for HTTP and the PostgreSQL pool.
 //!
-//! El core depende solo de la API de OpenTelemetry: sin un proveedor instalado, los
-//! instrumentos no hacen nada y su coste es despreciable. La feature `otel` añade el SDK y
-//! los exportadores OTLP y CloudWatch EMF, que [`crate::run`] configura con las variables `OTEL_*`.
+//! The core depends only on the OpenTelemetry API: without an installed provider, the
+//! instruments do nothing and their cost is negligible. The `otel` feature adds the SDK and
+//! the OTLP and CloudWatch EMF exporters, which [`crate::run`] configures with the `OTEL_*` variables.
 //!
-//! Las aplicaciones registran sus métricas de negocio con [`meter`] o con
-//! `wx_api::opentelemetry::global::meter`, sin añadir otra versión de la API.
+//! Applications record their business metrics with [`meter`] or with
+//! `wx_api::opentelemetry::global::meter`, without adding another version of the API.
 //!
-//! Los atributos tienen cardinalidad acotada: plantilla de ruta (nunca la ruta concreta),
-//! método normalizado y código de estado. No incluir identificadores de usuario, IDs de
-//! recurso, query strings ni valores recibidos como atributos.
+//! Attributes have bounded cardinality: route template (never the concrete path),
+//! normalized method and status code. Do not include user identifiers, resource
+//! IDs, query strings or received values as attributes.
 
 use std::time::Instant;
 
@@ -30,27 +30,27 @@ pub(crate) mod emf;
 #[cfg(feature = "otel")]
 pub(crate) mod provider;
 
-/// Nombre del ámbito de instrumentación de las métricas del core.
+/// Instrumentation scope name for the core's metrics.
 pub const METER_NAME: &str = "wx-api";
 
-/// Límites del histograma de duración recomendados por las convenciones semánticas HTTP.
+/// Duration histogram boundaries recommended by the HTTP semantic conventions.
 pub(crate) const DURATION_BOUNDARIES: [f64; 14] = [
     0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0,
 ];
 
-/// `Meter` del proveedor global para métricas propias de la aplicación.
+/// `Meter` from the global provider for the application's own metrics.
 ///
-/// Debe obtenerse dentro de `build_app` o después: [`crate::run`] instala el proveedor
-/// antes de llamar a la factoría. Un `Meter` obtenido antes queda sin efecto.
+/// It must be obtained inside `build_app` or later: [`crate::run`] installs the provider
+/// before calling the factory. A `Meter` obtained earlier has no effect.
 pub fn meter(name: &'static str) -> Meter {
     opentelemetry::global::meter(name)
 }
 
-/// Instrumentos HTTP siguiendo las convenciones semánticas de OpenTelemetry.
+/// HTTP instruments following the OpenTelemetry semantic conventions.
 #[derive(Clone)]
 pub(crate) struct HttpMetrics {
     duration: Histogram<f64>,
-    /// `None` sin métricas de estado, como en Lambda (ver `Runtime::state_metrics`).
+    /// `None` without state metrics, as in Lambda (see `Runtime::state_metrics`).
     active: Option<UpDownCounter<i64>>,
 }
 
@@ -60,21 +60,21 @@ impl HttpMetrics {
             duration: meter
                 .f64_histogram("http.server.request.duration")
                 .with_unit("s")
-                .with_description("Duración de las peticiones HTTP atendidas")
+                .with_description("Duration of handled HTTP requests")
                 .with_boundaries(DURATION_BOUNDARIES.to_vec())
                 .build(),
             active: state_metrics.then(|| {
                 meter
                     .i64_up_down_counter("http.server.active_requests")
                     .with_unit("{request}")
-                    .with_description("Peticiones HTTP en curso")
+                    .with_description("HTTP requests in flight")
                     .build()
             }),
         }
     }
 }
 
-/// Resta la petición en curso también si el futuro se cancela (cliente desconectado).
+/// Decrements the in-flight request even if the future is cancelled (client disconnected).
 struct ActiveRequest {
     counter: UpDownCounter<i64>,
     attributes: [KeyValue; 2],
@@ -97,7 +97,7 @@ fn method_name(method: &Method) -> &'static str {
         Method::OPTIONS => "OPTIONS",
         Method::TRACE => "TRACE",
         Method::CONNECT => "CONNECT",
-        // Métodos arbitrarios no deben crear series nuevas.
+        // Arbitrary methods must not create new series.
         _ => "_OTHER",
     }
 }
@@ -108,8 +108,8 @@ pub(crate) async fn record_http(
     next: Next,
 ) -> Response {
     let method = method_name(request.method());
-    // Sin plantilla (404 de rutas desconocidas) se omite el atributo: la ruta concreta
-    // tendría cardinalidad ilimitada.
+    // Without a template (404 for unknown routes) the attribute is omitted: the concrete path
+    // would have unbounded cardinality.
     let route = request
         .extensions()
         .get::<MatchedPath>()
@@ -146,8 +146,8 @@ pub(crate) async fn record_http(
     response
 }
 
-/// Registra el estado del pool como instrumentos observables, leídos en cada exportación.
-/// [`crate::run`] no lo llama en Lambda (ver `Runtime::state_metrics`).
+/// Registers the pool state as observable instruments, read on every export.
+/// [`crate::run`] does not call it in Lambda (see `Runtime::state_metrics`).
 pub(crate) fn register_pool_metrics(meter: &Meter, pool: &Pool) {
     const POOL_NAME: &str = "postgres";
     let name = || KeyValue::new("db.client.connection.pool.name", POOL_NAME);
@@ -156,7 +156,7 @@ pub(crate) fn register_pool_metrics(meter: &Meter, pool: &Pool) {
     meter
         .i64_observable_up_down_counter("db.client.connection.count")
         .with_unit("{connection}")
-        .with_description("Conexiones del pool por estado")
+        .with_description("Pool connections by state")
         .with_callback(move |observer| {
             let status = observed.status();
             let idle = i64::try_from(status.available).unwrap_or(i64::MAX);
@@ -176,7 +176,7 @@ pub(crate) fn register_pool_metrics(meter: &Meter, pool: &Pool) {
     meter
         .i64_observable_up_down_counter("db.client.connection.max")
         .with_unit("{connection}")
-        .with_description("Tamaño máximo del pool")
+        .with_description("Maximum pool size")
         .with_callback(move |observer| {
             let max = i64::try_from(observed.status().max_size).unwrap_or(i64::MAX);
             observer.observe(max, &[name()]);
@@ -187,7 +187,7 @@ pub(crate) fn register_pool_metrics(meter: &Meter, pool: &Pool) {
     meter
         .i64_observable_up_down_counter("db.client.connection.pending_requests")
         .with_unit("{request}")
-        .with_description("Peticiones esperando una conexión libre")
+        .with_description("Requests waiting for a free connection")
         .with_callback(move |observer| {
             let waiting = i64::try_from(observed.status().waiting).unwrap_or(i64::MAX);
             observer.observe(waiting, &[name()]);
@@ -195,17 +195,17 @@ pub(crate) fn register_pool_metrics(meter: &Meter, pool: &Pool) {
         .build();
 }
 
-/// Proveedor de métricas en memoria para pruebas de la aplicación.
+/// In-memory metrics provider for application tests.
 ///
-/// Disponible con la feature `test-util`, que se activa solo en `[dev-dependencies]`:
+/// Available with the `test-util` feature, enabled only in `[dev-dependencies]`:
 ///
 /// ```toml
 /// [dev-dependencies]
 /// wx-api = { path = "../wx-api", default-features = false, features = ["test-util"] }
 /// ```
 ///
-/// Cada [`TestMetrics`](testing::TestMetrics) es independiente y no toca el proveedor
-/// global, de modo que las pruebas pueden ejecutarse en paralelo.
+/// Each [`TestMetrics`](testing::TestMetrics) is independent and does not touch the global
+/// provider, so tests can run in parallel.
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing {
     use opentelemetry::{KeyValue, metrics::MeterProvider};
@@ -214,7 +214,7 @@ pub mod testing {
         data::{AggregatedMetrics, MetricData},
     };
 
-    /// Proveedor local con exportador en memoria.
+    /// Local provider with an in-memory exporter.
     pub struct TestMetrics {
         provider: SdkMeterProvider,
         exporter: InMemoryMetricExporter,
@@ -235,18 +235,18 @@ pub mod testing {
             Self { provider, exporter }
         }
 
-        /// `Meter` del proveedor local, para pasarlo al constructor de las métricas.
+        /// `Meter` of the local provider, to pass to the metrics constructor.
         pub fn meter(&self) -> opentelemetry::metrics::Meter {
             self.provider.meter(super::METER_NAME)
         }
 
-        /// Puntos `(atributos, valor)` acumulados de una métrica, uno por combinación de
-        /// atributos. Para contadores es la suma; para histogramas, el número de
-        /// observaciones. Vacío si la métrica nunca se registró.
+        /// Accumulated `(attributes, value)` points of a metric, one per combination of
+        /// attributes. For counters it is the sum; for histograms, the number of
+        /// observations. Empty if the metric was never recorded.
         pub fn points(&self, name: &str) -> Vec<(Vec<KeyValue>, f64)> {
             self.exporter.reset();
-            self.provider.force_flush().expect("flush de métricas");
-            let exported = self.exporter.get_finished_metrics().expect("métricas");
+            self.provider.force_flush().expect("metrics flush");
+            let exported = self.exporter.get_finished_metrics().expect("metrics");
             let mut points = Vec::new();
             for resource in &exported {
                 for scope in resource.scope_metrics() {
@@ -258,7 +258,7 @@ pub mod testing {
             points
         }
 
-        /// Suma de [`points`](Self::points) para todas las combinaciones de atributos.
+        /// Sum of [`points`](Self::points) over all attribute combinations.
         pub fn total(&self, name: &str) -> f64 {
             self.points(name).iter().map(|(_, value)| value).sum()
         }
@@ -288,7 +288,7 @@ pub mod testing {
         }
     }
 
-    /// Valor de un atributo como texto, si está presente.
+    /// Value of an attribute as text, if present.
     pub fn attribute(attributes: &[KeyValue], key: &str) -> Option<String> {
         attributes
             .iter()
@@ -322,7 +322,7 @@ mod tests {
             .route(
                 "/boom",
                 get(|| async {
-                    panic!("fallo de prueba");
+                    panic!("test failure");
                     #[allow(unreachable_code)]
                     ""
                 }),
@@ -376,18 +376,18 @@ mod tests {
                 .cloned()
         };
 
-        let (attributes, count) = find(Some("/items/{id}"), "GET").expect("serie de /items");
-        assert_eq!(count, 2.0, "las dos peticiones comparten serie");
+        let (attributes, count) = find(Some("/items/{id}"), "GET").expect("/items series");
+        assert_eq!(count, 2.0, "both requests share a series");
         assert_eq!(
             attribute(&attributes, "http.response.status_code").as_deref(),
             Some("200")
         );
         assert_eq!(attribute(&attributes, "error.type"), None);
 
-        let (attributes, _) = find(Some("/boom"), "GET").expect("serie del pánico");
+        let (attributes, _) = find(Some("/boom"), "GET").expect("panic series");
         assert_eq!(attribute(&attributes, "error.type").as_deref(), Some("500"));
 
-        let (attributes, _) = find(None, "GET").expect("ruta desconocida sin plantilla");
+        let (attributes, _) = find(None, "GET").expect("unknown route without a template");
         assert_eq!(
             attribute(&attributes, "http.response.status_code").as_deref(),
             Some("404")
@@ -398,7 +398,7 @@ mod tests {
         for leaked in ["secret", "/items/1", "/desconocida/123", "BREW"] {
             assert!(
                 !text.contains(leaked),
-                "atributo con valor concreto: {leaked}"
+                "attribute with a concrete value: {leaked}"
             );
         }
 
@@ -446,7 +446,7 @@ mod tests {
         assert!(!metrics.points("http.server.request.duration").is_empty());
         assert!(
             metrics.points("http.server.active_requests").is_empty(),
-            "las peticiones en curso no deben registrarse sin métricas de estado"
+            "in-flight requests must not be recorded without state metrics"
         );
     }
 
@@ -463,7 +463,7 @@ mod tests {
             Some("postgres")
         );
         let count = metrics.points("db.client.connection.count");
-        assert_eq!(count.len(), 2, "estados idle y used");
+        assert_eq!(count.len(), 2, "idle and used states");
         assert!(
             metrics
                 .points("db.client.connection.pending_requests")

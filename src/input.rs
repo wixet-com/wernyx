@@ -1,5 +1,5 @@
-//! DTO y normalización de entrada reutilizables entre módulos.
-//! La normalización se ejecuta al deserializar, antes de validar.
+//! DTOs and input normalization reusable across modules.
+//! Normalization runs on deserialization, before validation.
 
 use serde::{Deserialize, Deserializer};
 use utoipa::IntoParams;
@@ -8,16 +8,16 @@ use uuid::Uuid;
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Path)]
 pub struct IdRequest {
-    /// ID UUID del recurso.
+    /// UUID ID of the resource.
     #[param(value_type = Uuid, format = Uuid)]
     pub id: Uuid,
 }
 
-/// Elimina espacios Unicode exteriores sin modificar el contenido interior.
+/// Removes outer Unicode whitespace without modifying the inner content.
 ///
-/// Uso en un campo `String` de un DTO:
+/// Usage on a `String` field of a DTO:
 /// `#[serde(deserialize_with = "crate::input::trim")]`.
-/// No valida si el resultado está vacío: eso corresponde a `validator`.
+/// It does not validate whether the result is empty: that is up to `validator`.
 pub fn trim<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: Deserializer<'de>,
