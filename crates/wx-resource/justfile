@@ -1,0 +1,70 @@
+# wx-resource checks. `just` with no arguments lists the recipes.
+#
+# Tools: cargo-deny (`cargo install --locked cargo-deny`) and rustup. wx-api is a sibling
+# repository (../wx-api).
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+# MSRV declared in Cargo.toml.
+msrv := `sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml`
+version := `sed -n '0,/^version = "\(.*\)"$/s//\1/p' Cargo.toml`
+
+default:
+    @just --list
+
+# Enables the versioned hooks in .githooks (once per clone).
+hooks:
+    git config core.hooksPath .githooks
+
+# Checks the authorship policy (CONTRIBUTING.md) on the commits of the current branch.
+authorship:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    message=$(mktemp)
+    trap 'rm -f "$message"' EXIT
+    for commit in $(git rev-list HEAD); do
+        git log -1 --format=%B "$commit" > "$message"
+        AUTHOR_IDENT=$(git log -1 --format='%an <%ae>' "$commit") \
+        COMMITTER_IDENT=$(git log -1 --format='%cn <%ce>' "$commit") \
+            .githooks/commit-msg "$message" || { echo "in commit $commit" >&2; exit 1; }
+    done
+    echo "Authorship policy: $(git rev-list --count HEAD) commits OK"
+
+# Formatting, clippy and tests (unit, integration, doctests and compile-fail examples).
+check:
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
+    cargo test --workspace --all-features
+
+# Tests with the MSRV (installs the toolchain if missing).
+msrv:
+    rustup toolchain install {{msrv}} --profile minimal
+    cargo +{{msrv}} test --workspace --all-features
+
+# Rustdoc without warnings (private items included) and the package's file list.
+docs:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    RUSTDOCFLAGS="-D warnings" cargo doc -p wx-resource -p wx-resource-macros --no-deps --all-features
+    RUSTDOCFLAGS="-D warnings" cargo doc -p wx-resource -p wx-resource-macros --no-deps --all-features --document-private-items
+    cargo package -p wx-resource-macros --allow-dirty --no-verify
+    files=$(cargo package -p wx-resource --allow-dirty --list)
+    for embedded in $(grep -rhoP 'include_str!\("\.\./\K[^"]+' src); do
+        grep -qxF "$embedded" <<< "$files" || { echo "src embeds $embedded, which is not packaged"; exit 1; }
+    done
+    echo "wx-resource package: $(wc -l <<< "$files") files, every embedded document included"
+
+# The CHANGELOG has a dated section for the version in Cargo.toml.
+changelog:
+    @grep -Eq '^## \[{{version}}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$' CHANGELOG.md \
+        || { echo "CHANGELOG lacks '## [{{version}}] - YYYY-MM-DD': rename \"Unreleased\" when releasing"; exit 1; }
+    @echo "CHANGELOG has the {{version}} section"
+
+# Dependency advisories (RustSec) and licenses, with deny.toml.
+deny:
+    cargo deny check advisories licenses
+
+# Everything, before tagging wx-resource-v<version>.
+release-check: authorship check msrv docs deny changelog
+    @echo "wx-resource {{version}} ready: tag with 'git tag wx-resource-v{{version}}'"
