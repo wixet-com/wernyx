@@ -18,7 +18,7 @@ Each application provides models, use cases, concrete repositories, queries, dat
 wx_api::run(Components::new().database().cursors().auth(), bootstrap::build_app).await
 ```
 
-`run` returns [`wx_api::Error`](docs/errors.md), which `main` can return as is (`async fn main() -> Result<(), wx_api::Error>`). Its `build_app` receives `Resources<Database, Cursors, Auth>` and returns `anyhow::Result<Application>`; if it asks for a component that was not declared, it does not compile. `resources.auth_service(resolver).await?` builds the configured authentication service with the application's own resolver, and it is stored in the state of the protected routers. `Application::new(router, openapi)` receives the composition; `into_router()` lets you test it without opening a listener.
+`run` returns [`wx_api::Error`](docs/errors.md), which `main` can return as is (`async fn main() -> Result<(), wx_api::Error>`). Its `build_app` receives `Resources<Database, Cursors, Auth>` and returns `anyhow::Result<Application>`; if it asks for a component that was not declared, it does not compile. `resources.auth_service(resolver).await?` builds the configured authentication service with the application's own resolver, and it is stored in the state of the protected routers. `Application::from_router(wx_api::service_info!(), router)` receives the service's name and version (from its `Cargo.toml`, the OpenAPI `info` and the MCP `serverInfo`) and the composition: an `OpenApiRouter` whose handlers were registered with `wx_api::routes!`, so each route is declared once, in its `#[utoipa::path]`; `into_router()` lets you test it without opening a listener.
 
 Crates whose types appear in the public API are re-exported: `wx_api::axum`, `utoipa`, `validator`, `uuid`, `deadpool_postgres`, `tokio_postgres`, `opentelemetry`, `tracing_subscriber` and `anyhow`, `schemars` with the `mcp` feature and `tracing_opentelemetry` with `otel`. Axum is imported from `wx_api::axum`. utoipa, validator and schemars are also declared as direct dependencies because their derives need them, always with the same version as `wx-api`. Bumping the major version of a re-exported crate is a breaking change in `wx-api`. See [Structure and composition](docs/application-structure.md), "Public API dependencies".
 
@@ -33,7 +33,7 @@ The default features are empty. A service that declares `.auth()` must select a 
 | `auth-cognito` | Amazon Cognito preset (RS256, access or ID tokens); includes `auth-jwt` |
 | `runtime-lambda` | Adds the Lambda runtime; the HTTP server is still available and the runtime is chosen at startup |
 | `otel` | OpenTelemetry SDK: metrics (OTLP or CloudWatch EMF) and, with `OTEL_TRACES_EXPORTER=otlp`, OTLP traces |
-| `mcp` | MCP server at `/mcp` with OAuth authorization and read-only tools; requires a compiled JWT verifier |
+| `mcp` | MCP server at `/mcp` with OAuth authorization, read tools and write tools behind their own scope; requires a compiled JWT verifier |
 
 Features only add capabilities. `run` uses Lambda when `AWS_LAMBDA_RUNTIME_API` exists (or `WX_RUNTIME=lambda`) and the HTTP server otherwise (or with `WX_RUNTIME=http`). The reference application (`wx-api-example`) keeps those features and forwards them to the library. To verify a JWT directly inside Lambda, combine `runtime-lambda` with the verifier feature. A custom provider implements `AuthenticationProvider` and is built in `build_app`; see the authentication guide.
 

@@ -2,18 +2,20 @@
 
 ## Contract
 
-The core implements forward continuation, without OFFSET or a total COUNT. The HTTP integration declares `limit` (20 by default, 1–100), `after`, a closed enum of `sort` fields and `direction` (`asc`/`desc`). The application chooses filters, fields and default order; the examples in this codebase use `id desc`.
+The core implements forward continuation, without OFFSET or a total COUNT. `PageRequest<Sort>` declares the standard parameters once: `limit` (20 by default, 1–100), `after` (1–4096 bytes), the closed enum of `sort` fields (its `Default` variant) and `direction` (`asc`/`desc`, `desc` by default). `ListQuery<Sort, Filters>` adds the resource's filters to them in the query string and in OpenAPI. It reads a JSON object with the same rules, and with the `mcp` feature it implements `JsonSchema`, so an MCP listing tool takes the same `ListQuery` as its REST operation (see «Tool design» in [`guides::mcp`](crate::guides::mcp)). The application chooses filters, fields and default order; the examples in this codebase use `id desc`.
 
-The `CursorPage<T>` response contains `items`, `next_cursor` and `has_more`. Keep filters and order when sending `after`; changing `limit` is allowed. Query `limit + 1` rows and return at most `limit`; the cursor is built from the last returned row, not from the extra one. When finished, `next_cursor` is `null`.
+The `CursorPage<T>` response contains `items`, `next_cursor` and `has_more`. Keep filters and order when sending `after`; changing `limit` is allowed. Query `limit + 1` rows and return at most `limit`; the cursor is built from the last returned row, not from the extra one. `next_cursor` is always present: `null` on the last page, exactly when `has_more` is `false`.
 
 The order needs a unique and stable tie-breaker, usually the ID in the same direction. The continuation comparison, ORDER BY, collation and indexes must match. There is no snapshot between requests: modifying sort fields can move rows. UUIDv7 does not replace a creation date nor guarantee a global transaction order.
 
 ## Types and responsibilities
 
-- Each repository defines concrete structs/enums for filters, order and position, and an implementation of `PaginationSpec` with a unique `RESOURCE`. Do not expose new columns automatically nor accept free SQL names from the client.
+- Each repository defines its filters struct and its keyset specification with `wx_api::keyset!` (see «Keyset specification»), with a unique `RESOURCE`. Do not expose new columns automatically nor accept free SQL names from the client.
 - `PageQuery<Spec>` verifies the cursor and its context, computes `fetch_limit()`, trims results and signs the continuation with `into_page(rows, signer)`.
 - The use case builds the authorized filters and orchestrates the query. The repository runs parameterized SQL and applies its access restrictions on every page.
-- HTTP DTOs declare deserialization, normalization, validation and OpenAPI. Do not duplicate these checks in the use case nor create per-entity cursor formats.
+- HTTP DTOs declare only the filters, with `#[wx_api::dto]`, and are used as `ListQuery<Sort, Filters>` (`NoFilters` when there are none). Do not redeclare `limit`, `after`, `sort` or `direction`, nor duplicate their checks in the use case or in `position_matches`, nor create per-entity cursor formats.
+- `PageQuery::new(page, filters, signer)` validates the `PageRequest` again, so callers outside HTTP (MCP tools, jobs) get the same rules; they start from `PageRequest::first()`.
+- `position_matches` only checks that the position variant is the one of the requested sort: the cursor is signed, so its values came from a row this server returned.
 - `PaginationError` is independent of HTTP. `ApplicationError` and its conversion to `ApiError` keep the common error envelope without bringing Axum into use cases.
 
 Filters and search semantics belong to each application. If it supports case-insensitive literal filters, it must implement them as such in SQL and test `%`, `_`, Unicode and the relevant collation; the signature does not define that semantics.
@@ -192,15 +194,39 @@ The signature is verified with the cryptographic library and a constant-time com
 
 HMAC provides integrity, **not confidentiality**: the payload is readable. Do not put secrets in it. Rotating the key invalidates previous cursors; there are no multiple keys or automatic time-based expiry.
 
+## Keyset specification
+
+`wx_api::keyset!` declares a listing's sortable fields once and generates the sort enum, the position in the cursor, the `PaginationSpec` and the `PageQuery` alias (decision 0012):
+
+```rust,ignore
+wx_api::keyset! {
+    /// Users by id (the default), first name or last name.
+    pub UserPagination {
+        row: UserRecord,
+        resource: "users",
+        filters: UserFilters,
+        id: Uuid,
+        sort: { first_name: String, last_name: String },
+    }
+}
+// UserSort { Id, FirstName, LastName }, UserPosition, UserPagination, UserListQuery
+```
+
+- `id` is the default sort and the tiebreaker of the others; list only the other fields, each with the type it has in the row (checked by the compiler).
+- The sort's JSON values are the fields' names and the cursor's position is `{"field": "first_name", "value": …, "id": …}`, the same as a hand-written specification, so adopting it keeps cursors and contracts.
+- The repository still selects one SQL statement per `(sort, direction)` with an exhaustive `match`, and each sort needs its index.
+
+Write `PaginationSpec` by hand only for what the macro does not cover (another default order, a position with several values).
+
 ## Authorization
 
 Bind to the cursor the scopes that bound the query, such as user, authorized parent or tenant. SQL must still apply those restrictions: a signed cursor does not prove access. Only share cursors between aliases with an identical resource and effective context. Do not reuse them across accounts or with changed filters/order.
 
 ## Integrate and verify
 
-1. Define typed row, filters, order and position and implement `PaginationSpec`.
-2. Normalize and validate the HTTP DTO, moving its data to an application input.
-3. In the use case, set the authorized scope and build `PageQuery` with the shared signer.
+1. Define the typed row and filters, and the specification with `wx_api::keyset!`.
+2. Declare the filters DTO with `#[wx_api::dto]` and the alias `type ListXRequest = ListQuery<XSort, ListXFilters>`; the handler passes `query.page` and the filters to the use case.
+3. In the use case, set the authorized scope and build `PageQuery::new(page, filters, &signer)` with the shared signer.
 4. Query at most `fetch_limit()` rows with parameterized SQL and consistent order and tie-breaker, following the [SQL with stable plans](#sql-with-stable-plans) template or, for "contains" filters on global tables, the [hybrid search](#hybrid-search-template) one.
 5. Use `into_page` without reimplementing HMAC, encoding or trimming in the entity.
 6. Test empty pages, exact limit and extra row; continuation, ties, both directions, filters, tampered tokens and foreign contexts. Test the real SQL against an isolated database, in addition to the HTTP and use case tests, and check its generic plan.

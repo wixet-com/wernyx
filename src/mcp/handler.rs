@@ -81,14 +81,18 @@ impl<U: AuthenticatedUser> ServerHandler for Handler<U> {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         // Inserted by the authorization; if missing, no tool runs without a user.
-        let user = context
+        let McpUser { user, can_write } = context
             .extensions
             .get::<Parts>()
             .and_then(|parts| parts.extensions.get::<McpUser<U>>())
-            .map(|user| user.0.clone())
+            .cloned()
             .ok_or_else(|| ErrorData::internal_error("Request without an authorized user", None))?;
         let arguments = request.arguments.unwrap_or_default();
-        match self.registry.call(&request.name, user, arguments).await {
+        match self
+            .registry
+            .call(&request.name, user, can_write, arguments)
+            .await
+        {
             Some(result) => Ok(result.into()),
             // Protocol error: the name does not match any announced tool.
             None => Err(ErrorData::invalid_params("Unknown tool", None)),

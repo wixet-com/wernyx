@@ -15,6 +15,8 @@
 - Composition is declared in the application's `main` (`wx_api::run(Components::new()…, build_app)`) and checked at compile time. Do not add a dynamic service registry, per-request lookups or `Extension` for infrastructure.
 - Configuration from code goes through `Components::*_with`; never `std::env::set_var`/`remove_var`. The core installs the single global `tracing` subscriber; applications add layers with `Components::tracing_layer`.
 - Crates whose types appear in the public API are re-exported from `src/lib.rs` (`pub use <crate>;`). Bumping their major version (or the minor in `0.x`) is a breaking change.
+- Resource conventions (CRUD use cases, owner scopes, one definition for a REST operation and its MCP tool) belong in the separate `wx-resource` crate, not here (`docs/decisions/0010-resource-conventions-outside-the-core.md`). Add a feature to `wx-api` only if an application that writes every handler by hand would also want it; `wx-resource` uses only the public API.
+- Procedural macros live in the `wx-api-macros` workspace crate (`macros/`) and are only used through their `wx_api` re-exports, which carry the documentation and the doctests. Both crates share `[workspace.package]` (version, MSRV); generated code must not need dependencies the application does not already declare.
 
 ## Contracts, documentation and versions
 
@@ -44,9 +46,10 @@
 - The JWT verifier (`auth::providers::jwt`) accepts a single algorithm fixed by configuration: EdDSA/Ed25519, RS256 (RSA from 2048 to 8192 bits) or ES256 (P-256). Better Auth is its EdDSA preset and Cognito its RS256 preset with `client_id` (access) or `aud` (ID) and an exact `token_use`. It checks issuer, audience, signature and required claims, with a JWKS from a configured URL, HTTPS except loopback and bounded limits/cache/refresh. Require the key type of the configured algorithm; do not try alternatives or accept the token's algorithm, `none` or HS*. Adding another algorithm or preset requires agreeing on it and updating this rule. Never use URLs from the token to download keys.
 - On AWS, the API always verifies the token, also in Lambda: do not reintroduce a provider that trusts the API Gateway context or client identity headers.
 - Do not log tokens, secrets or credential headers.
+- The OpenAPI `security` of an operation comes from its handler's signature (`#[wx_api::endpoint]`: `CurrentUser` required, `OptionalUser` optional, neither public); do not add a way to declare it by hand.
 
 ## MCP
 
 - MCP authorization lives here and is not delegated to applications: `401` challenge with `resource_metadata` and `scope`, resource metadata (RFC 9728), `MCP_RESOURCE_URL` audience (RFC 8707) different from `AUTH_AUDIENCE`, `typ: at+jwt`, `403 insufficient_scope`, `Host`/`Origin` validation and local user resolved with the same resolver as the API.
-- The tool always receives the authenticated user; it is never taken from the arguments. There are only read tools (`Tool::read_only`); adding writes requires agreeing on it first.
+- The tool always receives the authenticated user; it is never taken from the arguments. Read tools are `Tool::read_only` (`mcp:read`); write tools are `Tool::write`, need `mcp:write` as well, are annotated destructive and not idempotent unless `.additive()`/`.idempotent()` is true, and call the same use cases as REST. The dispatch refuses a write tool without `mcp:write`; keep that check. Do not expose account deletion or bulk irreversible operations as tools (`docs/decisions/0011-mcp-write-tools.md`).
 - Read and maintain `docs/mcp.md` when changing the MCP server.

@@ -11,7 +11,7 @@ Choose with this table, in order; the first row that fits decides:
 | The input breaks a rule that depends **only on the request** (format, length, range, consistency between fields) | HTTP boundary, with `validator` (including `#[validate(schema)]` for cross-field rules) | `422 validation_error` |
 | The resource does not exist, or the identity **must not know it exists** (it belongs to another owner) | Use case or SQL with the owner | `ApplicationError::NotFound` → `404` |
 | The identity **may know the resource exists**, but cannot perform that operation (it can read it, but not edit it) | Use case | `ApplicationError::Forbidden` → `403` |
-| It clashes with the **stored state**: duplicate, has dependents, a state that no longer allows it, quota exhausted | SQL (constraint or conditional statement), translated in the adapter | `ApplicationError::Conflict { code, message }` → `409` |
+| It clashes with the **stored state**: duplicate, has dependents, a state that no longer allows it, quota exhausted | SQL (constraint or conditional statement), translated in the adapter | A [`ConflictCode`](crate::application::ConflictCode) → `ApplicationError::Conflict` → `409` |
 | Technical failure: database, network, unexpected data | Adapter | `ApplicationError::Internal` (via `?`) → `500`, or `503` if PostgreSQL is unavailable (see "Technical errors") |
 
 There is no generic "business rule" variant. A rule that only looks at the request is input validation; a rule that looks at stored data is a conflict.
@@ -22,8 +22,8 @@ Use `NotFound` instead of `Forbidden` when the response would reveal the existen
 
 - `code` is stable, in `snake_case`, and describes the fact from the client's point of view: `email_taken`, `user_in_use`, `order_already_shipped`. It is part of the public contract: the client uses it to decide, so it is not renamed.
 - `message` is a fixed English text to display or log. It is not translated or configured: the stable contract is `code` (and, in validation errors, the field and the `code` of each issue), and a client in another language translates from them. If that need arises, a translation in the core will be agreed rather than per-application messages. Both fields are `&'static str`: they never include received values, IDs or data from other rows.
-- Document each `code` in the handler's OpenAPI annotation: `(status = 409, description = "`email_taken`: …", body = ApiErrorResponse)`.
-- The use case builds the `Conflict` from a **domain outcome enum** returned by the repository; the repository does not know `ApplicationError`.
+- Each case is declared once, as a unit type that implements [`ConflictCode`](crate::application::ConflictCode) with its `CODE` and `MESSAGE`. The use case returns it (`Err(EmailTaken.into())`) and each handler that may answer it lists [`Conflicts<EmailTaken>`](crate::http::Conflicts) (or a tuple, `Conflicts<(EmailTaken, NameTaken)>`) in `responses(...)`: the `409` response gets the `code` enum and the message as its description. A module that propagates another module's conflict documents that module's type, so the type lives in its `api.rs`. A `409` written by hand panics in `routes!`, because its codes cannot be inferred.
+- The use case builds the conflict from a **domain outcome enum** returned by the repository; the repository does not know `ApplicationError`.
 
 ### Detecting them without races
 
@@ -44,14 +44,26 @@ The database decides in the same statement that writes. Do not query first and w
        Err(error) => Err(error.into()),
    }
 
+   // application/errors.rs, or api.rs if other modules propagate it
+   pub struct EmailTaken;
+
+   impl ConflictCode for EmailTaken {
+       const CODE: &'static str = "email_taken";
+       const MESSAGE: &'static str = "The email is already registered";
+   }
+
    // application/use_cases.rs
    match self.repository.create(user).await? {
        UserCreation::Created(user) => Ok(user),
-       UserCreation::EmailTaken => Err(ApplicationError::Conflict {
-           code: "email_taken",
-           message: "The email is already registered",
-       }),
+       UserCreation::EmailTaken => Err(EmailTaken.into()),
    }
+
+   // features/create_user.rs
+   #[wx_api::endpoint]
+   #[utoipa::path(post, path = "/users", responses(
+       (status = 201, description = "User created", body = User),
+       Conflicts<EmailTaken>,
+   ))]
    ```
 
    Always compare with the constraint name, never only with the SQLSTATE: another constraint of the same class is a different error and must still be `500`.
@@ -67,7 +79,7 @@ The database decides in the same statement that writes. Do not query first and w
        Err(error) if is_referenced(&error) => Ok(UserDeletion::InUse),
        Err(error) => Err(error.into()),
    }
-   // → Conflict { code: "user_in_use", message: "The user has associated data and cannot be deleted" }
+   // → Err(UserInUse.into()): `409 user_in_use`, documented with `Conflicts<UserInUse>`
    ```
 
    Use it only in a statement that deletes the module's own rows or changes their key: there, that SQLSTATE can only mean that another table references them. If the client needs to know what prevents the deletion, the operation that explains it belongs to a module that knows both (see "Between modules" in `guides::application_structure`).
@@ -75,6 +87,14 @@ The database decides in the same statement that writes. Do not query first and w
 3. **State condition** (order not yet shipped, sufficient balance): `UPDATE … WHERE <condition> RETURNING` and distinguish "does not exist" from "does not qualify" in the same statement or with an outcome enum, as described in `guides::transactions`.
 
 Test each conflict against PostgreSQL through the router: initial state, `409` response with its `code` and no changes.
+
+## Error codes in the contract
+
+Each error response in `/openapi.json` lists the `code`s it can carry, as an enum: the schema `ApiErrorResponse_not_found`, `ApiErrorResponse_account_not_linked_or_forbidden`… extends [`ApiErrorResponse`](crate::http::ApiErrorResponse) with them, and client generators turn it into a type per response. The core infers its own codes and those of the `ApplicationError` behind a declared status (`404` `not_found`, `403` `forbidden`), and takes the `409` ones from `Conflicts<...>`; the table is in `guides::components`, «Error responses added by the core».
+
+Every `422` is `validation_error` with `errors` keyed by the path of each value (`name`, `address.city`, `items[0].name`; `__all__` for the request as a whole): a broken `validator` rule keeps its own issue `code` (`length`, `range`…), except a blank string under `length(min >= 1)`, which is `required` like a missing field (inputs are trimmed first), and a value that does not deserialize gets `required`, `invalid_type`, `unknown_field` or `invalid_value`, without repeating the received value. A form can show both next to their field. A broken `length` or `range` rule also carries `params` with its limits (`min`, `max`, `equal`, `exclusive_min`, `exclusive_max`, as declared in the code), so the client can state them in its own language ("At most 100 characters"); other issues leave `params` out, and the received value is never included.
+
+A valid identity without a local user answers `403 account_not_linked`, distinct from the `403 forbidden` of a use case: the client can offer to complete the sign-up.
 
 ## Technical errors
 

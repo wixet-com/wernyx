@@ -4,11 +4,12 @@
 use std::{collections::HashMap, sync::Mutex};
 
 use serde::Serialize;
-use utoipa::{OpenApi, ToSchema};
+use utoipa::ToSchema;
 use uuid::Uuid;
 use wx_api::auth::{AuthIdentity, AuthService, AuthenticatedUser, CurrentUser, UserResolver};
-use wx_api::axum::{Json, Router, routing::get};
-use wx_api::http::{ApiErrorResponse, BearerAuth};
+use wx_api::axum::Json;
+use wx_api::http::ApiErrorResponse;
+use wx_api::utoipa_axum::router::OpenApiRouter;
 
 #[derive(Clone)]
 pub struct LocalUser {
@@ -67,16 +68,13 @@ struct Me {
     email: String,
 }
 
+#[wx_api::endpoint]
 #[utoipa::path(
     get,
     path = "/me",
-    security(("bearerAuth" = [])),
     responses(
         (status = 200, description = "Local user", body = Me),
-        (status = 401, description = "Missing or invalid token", body = ApiErrorResponse),
         (status = 403, description = "New identity without a profile to register it", body = ApiErrorResponse),
-        (status = 500, description = "Internal error", body = ApiErrorResponse),
-        (status = 503, description = "JWKS unavailable", body = ApiErrorResponse)
     )
 )]
 async fn me(CurrentUser(user): CurrentUser<LocalUser>) -> Json<Me> {
@@ -87,11 +85,9 @@ async fn me(CurrentUser(user): CurrentUser<LocalUser>) -> Json<Me> {
     })
 }
 
-#[derive(OpenApi)]
-#[openapi(paths(me), modifiers(&BearerAuth))]
-pub struct ExampleApi;
-
-/// Router with `/me`; `CurrentUser` takes the authentication from the state.
-pub fn router(auth: AuthService<LocalUser>) -> Router {
-    Router::new().route("/me", get(me)).with_state(auth)
+/// Router with `/me` and its OpenAPI; `CurrentUser` takes the authentication from the state.
+pub fn router(auth: AuthService<LocalUser>) -> OpenApiRouter {
+    OpenApiRouter::new()
+        .routes(wx_api::routes!(me))
+        .with_state(auth)
 }

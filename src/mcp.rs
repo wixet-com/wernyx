@@ -8,7 +8,8 @@
 //! - Protected resource metadata (RFC 9728) and `WWW-Authenticate` so the client discovers the
 //!   authorization server and starts the login.
 //! - Only OAuth access tokens from the `.auth()` issuer, issued for `MCP_RESOURCE_URL`
-//!   (`aud`, `typ: at+jwt`), with the [`READ_SCOPE`] scope and a user as `sub`.
+//!   (`aud`, `typ: at+jwt`), with the [`READ_SCOPE`] scope and a user as `sub`. Write tools
+//!   ([`Tool::write`]) also need [`WRITE_SCOPE`].
 //! - The user is hydrated with the same `UserResolver` as the API: it never comes from the
 //!   arguments.
 //! - Resource `Host` and `Origin` either absent or included in `CORS_ALLOWED_ORIGINS`.
@@ -55,8 +56,8 @@
 //!         whoami,
 //!     ));
 //!     let mcp = resources.mcp(Resolver, tools).await?;
-//!     # let (router, openapi) = (wx_api::axum::Router::new(), Default::default());
-//!     Ok(wx_api::Application::new(router, openapi).with_mcp(mcp))
+//!     # let router = wx_api::utoipa_axum::router::OpenApiRouter::new();
+//!     Ok(wx_api::Application::from_router(wx_api::service_info!(), router).with_mcp(mcp))
 //! }
 //! ```
 //!
@@ -87,7 +88,7 @@ use rmcp::transport::streamable_http_server::{
 #[cfg(feature = "auth-jwt")]
 pub(crate) use authorization::VerifiedToken;
 pub(crate) use config::McpConfig;
-pub use tools::{NoInput, READ_SCOPE, Tool, Tools};
+pub use tools::{NoInput, READ_SCOPE, Tool, Tools, WRITE_SCOPE, WriteTool};
 
 use self::{
     authorization::{Authorization, TokenVerifier},
@@ -119,11 +120,11 @@ pub struct McpServer<U: AuthenticatedUser> {
 pub(crate) type Mount = Box<dyn FnOnce(&[HeaderValue]) -> Router + Send>;
 
 impl<U: AuthenticatedUser> McpServer<U> {
-    /// Name and version the server announces to clients (by default, those of `wx-api`). For
-    /// example, `named(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))`.
-    pub fn named(mut self, name: impl Into<String>, version: impl Into<String>) -> Self {
-        self.identity.name = name.into();
-        self.identity.version = version.into();
+    /// The application's name and version, set by
+    /// [`Application::with_mcp`](crate::Application::with_mcp).
+    pub(crate) fn announcing(mut self, info: &crate::ServiceInfo) -> Self {
+        self.identity.name = info.name().into();
+        self.identity.version = info.version().into();
         self
     }
 
@@ -190,7 +191,8 @@ impl<U: AuthenticatedUser> McpServer<U> {
     }
 
     fn into_router(self, allowed_origins: &[HeaderValue]) -> Router {
-        let handler = Handler::new(self.registry, self.identity);
+        let scopes = self.registry.scopes();
+        let handler = Handler::new(self.registry.clone(), self.identity);
         // No sessions or SSE: each POST is independent and gets a JSON response, as Lambda
         // requires. `Host` and `Origin` are checked earlier, in the authorization.
         let service = StreamableHttpService::new(
@@ -208,6 +210,7 @@ impl<U: AuthenticatedUser> McpServer<U> {
             allowed_origins: allowed_origins.into(),
             verifier: self.verifier,
             resolver: self.resolver,
+            registry: self.registry,
         };
         Router::new()
             .route_service(config::PATH, service)
@@ -218,6 +221,7 @@ impl<U: AuthenticatedUser> McpServer<U> {
             .merge(authorization::metadata_router(
                 &self.config,
                 &self.authorization_server,
+                scopes,
             ))
     }
 }

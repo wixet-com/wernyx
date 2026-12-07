@@ -57,7 +57,6 @@
 
 mod support;
 
-use utoipa::OpenApi;
 use wx_api::{
     Application,
     components::{Auth, Components, Resources},
@@ -68,9 +67,9 @@ async fn build_app(resources: Resources<(), (), Auth>) -> anyhow::Result<Applica
     let auth = resources
         .auth_service(support::InMemoryResolver::default())
         .await?;
-    Ok(Application::new(
+    Ok(Application::from_router(
+        wx_api::service_info!(),
         support::router(auth),
-        support::ExampleApi::openapi(),
     ))
 }
 

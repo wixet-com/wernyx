@@ -14,8 +14,7 @@ What is not declared does not exist: its variables are not read and nothing is c
 ## Usage
 
 ```rust,no_run
-use wx_api::axum::{Router, routing::get};
-use utoipa::openapi::OpenApi;
+use wx_api::utoipa_axum::router::OpenApiRouter;
 use wx_api::{
     Application,
     components::{Auth, Components, Cursors, Database, Resources},
@@ -40,7 +39,7 @@ async fn build_app(resources: AppResources) -> anyhow::Result<Application> {
     let auth = resources.auth_service(Resolver).await?;
     # let _ = (pool, signer, auth);
     // Repositories with `pool`, routers with `signer` and `auth` in their state…
-    Ok(Application::new(Router::new().route("/", get(|| async {})), OpenApi::default()))
+    Ok(Application::from_router(wx_api::service_info!(), OpenApiRouter::new()))
 }
 
 #[tokio::main]
@@ -53,11 +52,10 @@ A service without database, cursors or authentication:
 
 ```rust,no_run
 use wx_api::{Application, Components, Resources};
-# fn routes() -> (wx_api::axum::Router, utoipa::openapi::OpenApi) { Default::default() }
+# fn routes() -> wx_api::utoipa_axum::router::OpenApiRouter { Default::default() }
 
 async fn build_app(_resources: Resources) -> anyhow::Result<Application> {
-    let (router, openapi) = routes();
-    Ok(Application::new(router, openapi))
+    Ok(Application::from_router(wx_api::service_info!(), routes()))
 }
 
 #[tokio::main]
@@ -125,13 +123,143 @@ wx_api::run(wx_api::Components::new().database().tracing_layer(errors), build_ap
 - Layers see the same spans and events as the logs, with the same rules: no headers, tokens, bodies or personal data.
 - Do not install another global subscriber (`set_global_default`, `.init()`): it would replace the core logs.
 
+## Routes and OpenAPI, declared once
+
+Each handler declares its method, path and responses in `#[utoipa::path]`, and [`routes!`](crate::routes) registers it on an [`OpenApiRouter`](crate::utoipa_axum::router::OpenApiRouter) from that attribute: the router serves exactly what `/openapi.json` describes. There is no `.route("/path", …)` nor `#[openapi(paths(...))]` list to keep in sync.
+
+- One `routes!` call per path, with every method of that path: `routes!(list::<R>, create::<R>)` for `GET` and `POST /items`, and another call for `/items/{id}`. Mixing paths in one call panics when the router is built, so the router tests and the startup reveal it.
+- Generic handlers are written with their parameters (`features::list::handler::<R>`), unlike `utoipa_axum::routes!`.
+- A nested resource writes its full path in the attribute (`/users/{id}/products`); `OpenApiRouter::nest` is not needed.
+- Each module's `router` returns an `OpenApiRouter` with its state applied; `build_app` combines them with `merge` and returns [`Application::from_router`](crate::Application::from_router) with [`service_info!()`](crate::service_info): the service's `Cargo.toml` name, version and description, announced as the OpenAPI `info` and the MCP `serverInfo`.
+- Each handler carries [`#[wx_api::endpoint]`](crate::endpoint) above its `#[utoipa::path]`, which derives the operation's `security`, `params`, `request_body` and `operationId` from the signature (see «Operation derived from the signature»); [`Application`](crate::Application) adds the `bearerAuth` scheme to the document when an operation requires it.
+
+### Error responses added by the core
+
+A handler documents only its own responses: success and business errors (`404`, a `403` of its own rules, and its `409`s with [`Conflicts<...>`](crate::http::Conflicts), see `guides::errors`). `routes!` adds to each operation the errors the core produces, inferred from what the operation declares, all with [`ApiErrorResponse`](crate::http::ApiErrorResponse) as their body:
+
+| The operation declares | Added responses | Their `code`s |
+|---|---|---|
+| Anything | `500` (internal error or panic) and `503` (PostgreSQL unavailable or `REQUEST_TIMEOUT_SECONDS` exceeded) | `internal_error`; `service_unavailable`, `request_timeout` |
+| `bearerAuth` security (from `CurrentUser` or `OptionalUser`, see below) | `401`, `403` (identity without a local user), and authentication unavailable in `503` | `unauthorized`; `account_not_linked`; `authentication_unavailable` |
+| `request_body` | `400` (malformed JSON), `413`, `415` and `422` | `invalid_json`; `payload_too_large`; `unsupported_media_type`; `validation_error` |
+| Query parameters (`params(...)`) | `400` and `422` | `invalid_query`, and `invalid_cursor` with an `after` parameter; `validation_error` |
+| Path parameters (`params(...)`) | `400` | `invalid_path` |
+
+A status the handler declares with an `ApiErrorResponse` body gets, next to the core's codes for it, those of the [`ApplicationError`](crate::application::ApplicationError) behind it: `404` `not_found`, `403` `forbidden`; a `409` gets those of its `Conflicts<...>`.
+
+Each error response lists its `code`s as an enum: a schema per set of codes, `ApiErrorResponse_not_found` or `ApiErrorResponse_account_not_linked_or_forbidden`, that extends `ApiErrorResponse` and is shared by the operations that use it. A status the handler declares is kept as written, so a description with more information (`500` "repeating it completes the deletion") replaces the generic one. The inference relies on the handler extracting its input with [`ValidatedJson`](crate::http::ValidatedJson), [`ValidatedQuery`](crate::http::ValidatedQuery) and [`ValidatedPath`](crate::http::ValidatedPath), whose errors use that envelope; axum's `Json`, `Query` and `Path` answer some errors with plain text.
+
+### Operation derived from the signature
+
+What protects an operation is its extractor: [`CurrentUser`](crate::auth::CurrentUser) answers `401` without a valid credential, whatever the document says. [`#[wx_api::endpoint]`](crate::endpoint) writes the `security` of `#[utoipa::path]` from that same signature, so the document cannot claim a protection the handler does not apply, nor hide one it does:
+
+| The handler extracts | Documented security |
+|---|---|
+| `CurrentUser<U>` | `bearerAuth` required |
+| `OptionalUser<U>` | `bearerAuth` optional (`security((), ("bearerAuth" = []))`); an invalid credential is still `401` |
+| Neither | None: the operation is public |
+
+Writing `security(...)` by hand under the macro does not compile. The macro recognises the extractor by its type name, so it must not be hidden behind a type alias.
+
+The input is documented the same way, from the extractors that parse and validate it:
+
+| The handler extracts | `#[utoipa::path]` gets |
+|---|---|
+| [`ValidatedPath<T>`](crate::http::ValidatedPath), [`ValidatedQuery<T>`](crate::http::ValidatedQuery) | `params(T, …)`, in the order of the signature |
+| [`ValidatedJson<T>`](crate::http::ValidatedJson) | `request_body = T` |
+
+Each operation also gets a unique `operationId`, which client generators use as the method name. utoipa takes the function's name, and every handler of a module with one operation per file is called `handler`, so the macro uses the module's name instead (`features/list_products.rs` → `list_products`); other functions keep their own name. `operation_id = "..."` written by hand is kept. [`Application`](crate::Application) panics when it is built if two operations share an `operationId`, so a test that builds the application reveals it.
+
+So the parameters and body in `/openapi.json` are the ones the handler reads, and the error responses of the previous section follow from them. Writing `params(...)` or `request_body` by hand does not compile when one of those extractors provides it; without them (a multipart body, a header), they are written by hand as usual. `T` keeps its own `#[into_params(parameter_in = Path | Query)]`.
+
+```rust
+use wx_api::http::{ValidatedJson, ValidatedPath};
+use wx_api::input::IdRequest;
+# #[wx_api::dto]
+# #[derive(serde::Deserialize, utoipa::ToSchema, validator::Validate)]
+# pub struct RenameRequest { #[validate(length(min = 1, max = 100))] name: String }
+
+#[wx_api::endpoint]
+#[utoipa::path(put, path = "/items/{id}", responses((status = 204)))]
+async fn rename(
+    ValidatedPath(path): ValidatedPath<IdRequest>,    // params(IdRequest)
+    ValidatedJson(body): ValidatedJson<RenameRequest>, // request_body = RenameRequest
+) -> wx_api::axum::http::StatusCode {
+#   let _ = (path, body);
+    wx_api::axum::http::StatusCode::NO_CONTENT
+}
+```
+
+## Input declared once
+
+Each input rule is written once, in `#[validate(...)]`, which enforces it. [`#[wx_api::dto]`](crate::dto), placed above the `#[derive(...)]` of a request body (`ToSchema`) or of path/query parameters (`IntoParams`), derives what `/openapi.json` shows from it:
+
+```rust
+use serde::Deserialize;
+use utoipa::{IntoParams, ToSchema};
+use validator::Validate;
+use wx_api::pagination::ListQuery;
+
+#[wx_api::dto]
+#[derive(Deserialize, ToSchema, Validate)]
+pub struct ProductCreateRequest {
+    // OpenAPI: minLength 1, maxLength 100, and the example written here.
+    #[validate(length(min = 1, max = 100), non_control_character)]
+    #[schema(example = "Keyboard")]
+    pub name: String,
+}
+
+#[wx_api::dto]
+#[derive(Deserialize, IntoParams, Validate)]
+#[into_params(parameter_in = Query)]
+pub struct ListProductsFilters {
+    // OpenAPI: minimum 0, maximum 1000000.
+    #[validate(range(min = 0, max = 1_000_000))]
+    pub max_price: Option<u32>,
+    // OpenAPI: default false, the serialized `bool::default()`.
+    #[serde(default)]
+    pub in_stock: bool,
+}
+
+# #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, Deserialize, ToSchema)]
+# pub enum ProductSort { #[default] Id }
+// `limit`, `after`, `sort` and `direction` come from the core; see `guides::pagination`.
+pub type ListProductsRequest = ListQuery<ProductSort, ListProductsFilters>;
+```
+
+- `length` becomes `min_length`/`max_length` on strings and `min_items`/`max_items` on collections (also inside `Option`); `range` becomes `minimum`/`maximum` and their `exclusive_*` variants; `email` and `url` become `format`.
+- `#[serde(default = "function")]` documents the value the function returns, and `#[serde(default)]` the type's `Default` value, so the documented default is the one applied. Optional fields have no default: their absence is `None`.
+- Writing `min_length`, `max_length`, `min_items`, `max_items`, `minimum`, `maximum`, `exclusive_minimum`, `exclusive_maximum` or `default` by hand in `#[schema]`/`#[param]` does not compile: it would repeat what is enforced or document something nothing enforces. Neither does `format` when `email` or `url` provides it.
+- Limits are numeric literals (utoipa only documents literals). A container `#[serde(default)]` is rejected; put it on each field.
+- Validators without an OpenAPI equivalent (`custom`, `regex`, `non_control_character`) are enforced but not documented: describe them in the field's doc comment.
+- The fields of a change (`PATCH`) are `Option`s read with [`input::trim_some`](crate::input::trim_some) (strings) or [`input::non_null`](crate::input::non_null): a field left out keeps its value, and `null` is rejected, since a client sending it expects the value cleared. The macro documents those fields as optional and not nullable, in OpenAPI and, with a `JsonSchema` derive, for MCP:
+
+```rust
+# use serde::Deserialize;
+# use utoipa::ToSchema;
+# use validator::Validate;
+/// Fields to change; a field left out keeps its value.
+#[wx_api::dto]
+#[derive(Deserialize, ToSchema, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct ProductUpdateRequest {
+    // OpenAPI: {"type": "string", "minLength": 1, "maxLength": 100}, not required.
+    #[serde(default, deserialize_with = "wx_api::input::trim_some")]
+    #[validate(length(min = 1, max = 100))]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "wx_api::input::non_null")]
+    #[validate(range(max = 1_000_000))]
+    pub price: Option<u32>,
+}
+```
+
 ## Authentication goes in the router state
 
 [`CurrentUser`](crate::auth::CurrentUser) and [`OptionalUser`](crate::auth::OptionalUser) take the [`AuthService`](crate::auth::AuthService) from the router state (`AuthService<U>: FromRef<S>`), not from the request extensions. Each module with protected routes receives the service in its `router` function and stores it in its state alongside its use cases:
 
 ```rust
-use wx_api::axum::{Router, extract::FromRef, routing::get};
 use wx_api::auth::{AuthService, CurrentUser};
+use wx_api::utoipa_axum::router::OpenApiRouter;
 # #[derive(Clone)] struct User;
 # impl wx_api::auth::AuthenticatedUser for User {
 #     fn id(&self) -> uuid::Uuid { uuid::Uuid::nil() }
@@ -139,39 +267,29 @@ use wx_api::auth::{AuthService, CurrentUser};
 # }
 # #[derive(Clone)] struct UseCases;
 
-#[derive(Clone)]
+#[derive(Clone, wx_api::FromRef)]
 struct State {
     use_cases: UseCases,
     auth: AuthService<User>,
 }
 
-impl FromRef<State> for UseCases {
-    fn from_ref(state: &State) -> Self {
-        state.use_cases.clone()
-    }
-}
-
-impl FromRef<State> for AuthService<User> {
-    fn from_ref(state: &State) -> Self {
-        state.auth.clone()
-    }
-}
-
+#[wx_api::endpoint]
+#[utoipa::path(get, path = "/me", responses((status = 204)))]
 async fn me(
     wx_api::axum::extract::State(_use_cases): wx_api::axum::extract::State<UseCases>,
     CurrentUser(_user): CurrentUser<User>,
 ) {}
 
-pub fn router(use_cases: UseCases, auth: AuthService<User>) -> Router {
-    Router::new()
-        .route("/me", get(me))
+pub fn router(use_cases: UseCases, auth: AuthService<User>) -> OpenApiRouter {
+    OpenApiRouter::new()
+        .routes(wx_api::routes!(me))
         .with_state(State { use_cases, auth })
 }
 ```
 
-Axum's `#[derive(FromRef)]` does not support generic states (`State<R>`), which is why the `impl`s are written by hand. Each extraction only copies pointers. The real reference is in `src/modules/users/router.rs` of the example application.
+[`#[derive(wx_api::FromRef)]`](crate::FromRef) writes `impl FromRef<State> for FieldType` for each field, also for generic states (`State<R>`), which Axum's own derive does not support; two fields of the same type are a compile error. Each extraction only copies pointers. The real reference is in `src/modules/users/router.rs` of the example application.
 
-In tests, [`auth::testing`](crate::auth::testing) (feature `test-util`) provides services without a real provider: `anonymous()`, `authenticated(user)` and `unlinked()`.
+In tests, [`auth::testing`](crate::auth::testing) (feature `test-util`) provides services without a real provider: `anonymous()`, `authenticated(user)` and `unlinked()`. [`assert_user_required(router)`](crate::auth::testing::assert_user_required) checks every route of a module at once: each operation that requires a user, read from the router's OpenAPI, answers `401` and `403`; assert the returned list so a new route is not left out.
 
 ## Compilation errors
 
@@ -220,7 +338,7 @@ fn signer(resources: Resources<Database, Cursors>) {
 ```
 
 **A handler uses `CurrentUser` or `OptionalUser` and its router does not have authentication in its state.**
-- In a module with its own state: `error[E0277]: the trait bound fn(State<UseCases>, CurrentUser<User>) -> _ {me}: Handler<_, _> is not satisfied`. The message does not name `AuthService`. If the handler compiles without `CurrentUser`, this is the cause: add the service to the state and its `impl FromRef`, as in the previous section. `#[axum::debug_handler(state = …)]` (Axum's `macros` feature, with a direct dependency on the same version) gives a more specific message.
+- In a module with its own state: `error[E0277]: the trait bound fn(State<UseCases>, CurrentUser<User>) -> _ {me}: Handler<_, _> is not satisfied`. The message does not name `AuthService`. If the handler compiles without `CurrentUser`, this is the cause: add the service as a field of the state, as in the previous section. `#[axum::debug_handler(state = …)]` (Axum's `macros` feature, with a direct dependency on the same version) gives a more specific message.
 - In a router without state: `error[E0308]: mismatched types`, `expected MethodRouter<()>, found MethodRouter<AuthService<User>>`. `.with_state(auth)` is missing.
 
 Both examples (the one that does not compile and the corrected one) are in the documentation of [`CurrentUser`](crate::auth::CurrentUser).

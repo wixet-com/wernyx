@@ -16,12 +16,55 @@ pub enum ApplicationError {
     /// The operation conflicts with the stored state: duplicate, dependents, a state that no
     /// longer allows it. `code` is stable and in `snake_case`; `message` is a fixed text for
     /// the client. Both are static so as not to leak data. HTTP: `409` with that `code`.
+    /// Build it from a [`ConflictCode`], which the handler also documents.
     Conflict {
         code: &'static str,
         message: &'static str,
     },
     InvalidCursor,
     Internal(anyhow::Error),
+}
+
+/// One `409` case, declared once: the use case returns it and the handler documents it, so the
+/// `code` a client receives is the one the OpenAPI document lists for that operation.
+///
+/// ```
+/// use wx_api::application::{ApplicationError, ConflictCode};
+///
+/// /// The user still has data in other modules.
+/// pub struct UserInUse;
+///
+/// impl ConflictCode for UserInUse {
+///     const CODE: &'static str = "user_in_use";
+///     const MESSAGE: &'static str = "The user has associated data and cannot be deleted";
+/// }
+///
+/// fn delete(in_use: bool) -> Result<(), ApplicationError> {
+///     if in_use {
+///         return Err(UserInUse.into());
+///     }
+///     Ok(())
+/// }
+/// # assert!(matches!(delete(true), Err(ApplicationError::Conflict { code: "user_in_use", .. })));
+/// ```
+///
+/// The handler lists it with [`Conflicts`](crate::http::Conflicts):
+/// `responses((status = 204), Conflicts<UserInUse>)`. A module that returns another module's
+/// conflict, as it is, documents that module's type.
+pub trait ConflictCode {
+    /// Stable, in `snake_case`: what clients compare.
+    const CODE: &'static str;
+    /// Fixed text, in English: the response's `message` and the OpenAPI description.
+    const MESSAGE: &'static str;
+}
+
+impl<C: ConflictCode> From<C> for ApplicationError {
+    fn from(_: C) -> Self {
+        Self::Conflict {
+            code: C::CODE,
+            message: C::MESSAGE,
+        }
+    }
 }
 
 impl From<anyhow::Error> for ApplicationError {

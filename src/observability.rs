@@ -9,7 +9,7 @@ use std::{any::Any, time::Duration};
 use axum::{
     Router,
     extract::{MatchedPath, Request, State},
-    http::{HeaderName, HeaderValue},
+    http::{HeaderName, HeaderValue, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
@@ -135,10 +135,10 @@ fn panic_message(payload: &(dyn Any + Send)) -> &str {
 
 /// Applies the common layers to every route registered so far.
 ///
-/// Order from outside in: CORS → request ID → metrics → trace → panic capture →
-/// timeout → routes. This way metrics and the trace also record panic 500s and
-/// timeout rejections, every response carries `x-request-id` and the CORS headers,
-/// and preflight requests are answered without reaching the API.
+/// Order from outside in: CORS → `Cache-Control` → request ID → metrics → trace → panic
+/// capture → timeout → routes. This way metrics and the trace also record panic 500s and
+/// timeout rejections, every response carries `x-request-id`, `Cache-Control` and the CORS
+/// headers, and preflight requests are answered without reaching the API.
 pub(crate) fn apply_layers(router: Router, config: &HttpConfiguration, meter: &Meter) -> Router {
     let router = router
         .layer(middleware::from_fn_with_state(
@@ -163,7 +163,8 @@ pub(crate) fn apply_layers(router: Router, config: &HttpConfiguration, meter: &M
             HttpMetrics::new(meter, config.state_metrics),
             record_http,
         ))
-        .layer(middleware::from_fn(assign_request_id));
+        .layer(middleware::from_fn(assign_request_id))
+        .layer(middleware::from_fn(no_store_by_default));
     match &config.cors_origins {
         Some(origins) => router.layer(cors_layer(origins)),
         None => router,
@@ -175,7 +176,7 @@ pub(crate) fn apply_layers(router: Router, config: &HttpConfiguration, meter: &M
 /// No browser credentials (`Access-Control-Allow-Credentials`): authentication goes in
 /// `Authorization`, not in cookies. The methods and headers are the ones the API uses.
 fn cors_layer(origins: &[HeaderValue]) -> CorsLayer {
-    use axum::http::{Method, header};
+    use axum::http::Method;
     CorsLayer::new()
         .allow_origin(AllowOrigin::list(origins.iter().cloned()))
         .allow_methods([
@@ -266,6 +267,19 @@ async fn assign_request_id(mut request: Request, next: Next) -> Response {
     response
 }
 
+/// `Cache-Control: no-store` on every response that does not set its own. API responses
+/// carry user data: a misconfigured CDN or proxy must not keep them and serve them to someone
+/// else. A route that may be cached sets `Cache-Control` itself (and `Vary: Authorization` if
+/// it depends on the user).
+async fn no_store_by_default(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
+    response
+}
+
 async fn enforce_timeout(State(limit): State<Duration>, request: Request, next: Next) -> Response {
     match tokio::time::timeout(limit, next.run(request)).await {
         Ok(response) => response,
@@ -294,6 +308,14 @@ mod tests {
     fn routes() -> Router {
         Router::new()
             .route("/ok", get(|| async { "ok" }))
+            .route(
+                "/unauthorized",
+                get(|| async { ApiError::Unauthorized.into_response() }),
+            )
+            .route(
+                "/cacheable",
+                get(|| async { ([(header::CACHE_CONTROL, "public, max-age=60")], "ok") }),
+            )
             .route(
                 "/slow",
                 get(|| async {
@@ -369,6 +391,40 @@ mod tests {
         assert!(allowed.contains("authorization") && allowed.contains("content-type"));
         assert_eq!(headers["access-control-max-age"], "600");
         assert!(headers.get("access-control-allow-credentials").is_none());
+    }
+
+    #[tokio::test]
+    async fn responses_are_not_stored_unless_the_route_says_otherwise() {
+        let cases = [
+            ("/ok", StatusCode::OK, "no-store"),
+            ("/unauthorized", StatusCode::UNAUTHORIZED, "no-store"),
+            ("/missing", StatusCode::NOT_FOUND, "no-store"),
+            ("/panic", StatusCode::INTERNAL_SERVER_ERROR, "no-store"),
+            ("/slow", StatusCode::SERVICE_UNAVAILABLE, "no-store"),
+            // A route that sets its own `Cache-Control` keeps it.
+            ("/cacheable", StatusCode::OK, "public, max-age=60"),
+        ];
+        for (uri, status, cache_control) in cases {
+            let response = send(
+                cors_router(Duration::from_millis(50)),
+                cors_request("GET", uri, "https://app.example.com")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(response.status(), status, "{uri}");
+            let headers = response.headers();
+            assert_eq!(headers[header::CACHE_CONTROL], cache_control, "{uri}");
+            assert_eq!(
+                headers.get_all(header::CACHE_CONTROL).iter().count(),
+                1,
+                "{uri}"
+            );
+            assert!(
+                headers.get("access-control-allow-origin").is_some(),
+                "{uri}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -687,6 +743,7 @@ mod tests {
         // Recomputes the callsites other tests registered earlier without a subscriber.
         tracing::callsite::rebuild_interest_cache();
         let router = crate::Application::new(
+            crate::ServiceInfo::new("test", "0"),
             Router::new()
                 .route(
                     "/items/{id}",

@@ -30,7 +30,7 @@ Deleting a local user does not revoke the remote identity; if the resolver allow
 | No credential and `CurrentUser` | `401 unauthorized`, with `WWW-Authenticate: Bearer` |
 | No credential and `OptionalUser` | No user |
 | Invalid credential, even with `OptionalUser` | `401 unauthorized` |
-| Valid identity without a resolved local user | `403 forbidden` |
+| Valid identity without a resolved local user | `403 account_not_linked` |
 | Invalid complete profile | `401 unauthorized` |
 | Resolver error | `500 internal_error`, or `503 service_unavailable` if PostgreSQL is unavailable |
 | The required keys cannot be refreshed | `503 authentication_unavailable` |
@@ -71,7 +71,7 @@ Plan the publication of new keys before issuing tokens with them. JWKS does not 
 
 ### Better Auth (`better-auth-jwt`)
 
-[`JwtConfig::better_auth`](crate::auth::providers::jwt::JwtConfig::better_auth): EdDSA/Ed25519, like the default Better Auth JWT plugin, and audience in `aud`. It needs no private keys or `BETTER_AUTH_SECRET`. The plugin's JWT and the session cookie are different credentials; use the JWT as Bearer. `iss`, `aud` and the JWKS path do not have to be the same URL: check the issuer's contract without disabling its validation.
+[`JwtConfig::better_auth`](crate::auth::providers::jwt::JwtConfig::better_auth): EdDSA/Ed25519, like the default Better Auth JWT plugin, and audience in `aud`. Keep the plugin's default EdDSA keys and use this preset; RSA is not needed on AWS, because the API verifies the token itself, also in Lambda. Only a Better Auth service that cannot change its algorithm (`jwks.keyPairConfig.alg: "RS256"`, for example) is verified with the generic `AUTH_PROVIDER=jwt` and that algorithm: the preset does not try alternatives. It needs no private keys or `BETTER_AUTH_SECRET`. The plugin's JWT and the session cookie are different credentials; use the JWT as Bearer. `iss`, `aud` and the JWKS path do not have to be the same URL: check the issuer's contract without disabling its validation.
 
 The package's `examples/better_auth.rs` example includes the plugin configuration, the variables and the request with the token.
 

@@ -46,7 +46,7 @@ use super::{
     McpServer, Tools,
     authorization::{TokenVerifier, VerifiedToken, VerifyFuture},
     config::McpConfig,
-    tools::READ_SCOPE,
+    tools::{READ_SCOPE, WRITE_SCOPE},
 };
 use crate::{
     Application,
@@ -56,8 +56,11 @@ use crate::{
 
 /// Resource URL in tests: requests go to `localhost`.
 pub const RESOURCE_URL: &str = "http://localhost/mcp";
-/// Token the test client sends and the test verifier accepts.
+/// Token the test client sends and the test verifier accepts, with [`READ_SCOPE`] and
+/// [`WRITE_SCOPE`].
 pub const TOKEN: &str = "test-token";
+/// Token accepted with [`READ_SCOPE`] only: write tools answer `insufficient_scope`.
+pub const READ_ONLY_TOKEN: &str = "test-token-read-only";
 /// Token accepted but without [`READ_SCOPE`].
 pub const TOKEN_WITHOUT_SCOPE: &str = "test-token-without-scope";
 
@@ -101,9 +104,13 @@ impl McpTestClient {
         )
         .expect("valid tools");
         Self {
-            router: Application::new(Router::new(), Default::default())
-                .with_mcp(server)
-                .into_router(),
+            router: Application::new(
+                crate::ServiceInfo::new("test", "0"),
+                Router::new(),
+                Default::default(),
+            )
+            .with_mcp(server)
+            .into_router(),
         }
     }
 
@@ -174,7 +181,8 @@ struct FixedTokens;
 impl TokenVerifier for FixedTokens {
     fn verify<'a>(&'a self, token: &'a str) -> VerifyFuture<'a> {
         let scopes = match token {
-            TOKEN => vec![READ_SCOPE.to_owned()],
+            TOKEN => vec![READ_SCOPE.to_owned(), WRITE_SCOPE.to_owned()],
+            READ_ONLY_TOKEN => vec![READ_SCOPE.to_owned()],
             TOKEN_WITHOUT_SCOPE => Vec::new(),
             _ => return Box::pin(async { Err(ApiError::Unauthorized) }),
         };

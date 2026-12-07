@@ -48,9 +48,18 @@ msrv:
 
 # Rustdoc without warnings (private items included) and packaging of wx-api.
 docs:
-    RUSTDOCFLAGS="-D warnings" cargo doc -p wx-api --all-features --no-deps
-    RUSTDOCFLAGS="-D warnings" cargo doc -p wx-api --all-features --no-deps --document-private-items
-    cargo package -p wx-api --allow-dirty --no-verify
+    #!/usr/bin/env bash
+    set -euo pipefail
+    RUSTDOCFLAGS="-D warnings" cargo doc -p wx-api -p wx-api-macros --all-features --no-deps
+    RUSTDOCFLAGS="-D warnings" cargo doc -p wx-api -p wx-api-macros --all-features --no-deps --document-private-items
+    cargo package -p wx-api-macros --allow-dirty --no-verify
+    # With `publish = false`, cargo cannot package wx-api without wx-api-macros in a registry:
+    # check its file list instead, including every file embedded with `include_str!("../…")`.
+    files=$(cargo package -p wx-api --allow-dirty --list)
+    for embedded in $(grep -rhoP 'include_str!\("\.\./\K[^"]+' src); do
+        grep -qxF "$embedded" <<< "$files" || { echo "src embeds $embedded, which is not packaged"; exit 1; }
+    done
+    echo "wx-api package: $(wc -l <<< "$files") files, every embedded document included"
 
 # Public API of wx-api against the previous version (by default, the latest wx-api-v* tag).
 semver baseline=`git describe --tags --match 'wx-api-v*' --abbrev=0 2>/dev/null || true`:

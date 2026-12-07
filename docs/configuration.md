@@ -76,6 +76,7 @@ All routes registered by the application, and `/openapi.json`, go through these 
 | Layer | Behaviour |
 |---|---|
 | CORS | Only with `CORS_ALLOWED_ORIGINS`. Answers preflight requests without reaching the application and adds the headers to every response, errors included |
+| Cache | Adds `Cache-Control: no-store` to every response that does not set its own, errors included, so a CDN or proxy does not keep user data; a route that may be cached sets its own (decision `docs/decisions/0017-responses-are-not-stored-by-default.md`) |
 | Request ID | Reuses `x-request-id` if it has 1–128 `[A-Za-z0-9._:-]` characters; otherwise it generates a UUID. Returns it in the response and stores it in `observability::RequestId` |
 | Metrics | Duration and in-flight requests with bounded attributes; see [`guides::metrics`](crate::guides::metrics) |
 | Trace | An `http_request` span with `method`, `route` (template), `path`, `request_id`, `user_id` (local UUID, only if an extractor hydrated the user) and, with OpenTelemetry traces, `trace_id`. An `INFO` event with status and latency; `5xx` responses are logged as `ERROR` |

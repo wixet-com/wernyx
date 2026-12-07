@@ -23,6 +23,16 @@ use crate::{
 /// OAuth scope required for any access to `/mcp`; enough for read-only tools.
 pub const READ_SCOPE: &str = "mcp:read";
 
+/// OAuth scope that, together with [`READ_SCOPE`], allows calling [`Tool::write`] tools.
+pub const WRITE_SCOPE: &str = "mcp:write";
+
+/// What a tool needs from the token besides [`READ_SCOPE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    Read,
+    Write,
+}
+
 /// Input of a tool without arguments. Rejects any property, like all input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -44,6 +54,9 @@ type Call<U> = Arc<dyn Fn(Arc<U>, JsonObject) -> ToolFuture + Send + Sync>;
 /// already deserialized and validated input, and calls a use case. It never receives the owner
 /// in the input: it always comes from the user.
 ///
+/// Created with [`Tool::read_only`] or [`Tool::write`]: the constructor decides the annotations
+/// the client sees and the scope the token needs, so they cannot disagree.
+///
 /// Rules checked at startup ([`Resources::mcp`](crate::Resources::mcp) fails):
 ///
 /// - Name in ASCII `snake_case`, 1 to 64 characters, unique on the server.
@@ -53,6 +66,7 @@ type Call<U> = Arc<dyn Fn(Arc<U>, JsonObject) -> ToolFuture + Send + Sync>;
 pub struct Tool<U> {
     definition: rmcp::model::Tool,
     call: Call<U>,
+    access: Access,
     problem: Option<String>,
 }
 
@@ -64,6 +78,61 @@ impl<U: AuthenticatedUser> Tool<U> {
         description: &'static str,
         state: S,
         handler: F,
+    ) -> Self
+    where
+        S: Clone + Send + Sync + 'static,
+        I: DeserializeOwned + JsonSchema + Validate + Send + 'static,
+        O: Serialize + JsonSchema + 'static,
+        F: Fn(S, Arc<U>, I) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<O, ApplicationError>> + Send + 'static,
+    {
+        Self::new(name, description, state, handler, Access::Read).annotated(
+            ToolAnnotations::new()
+                .read_only(true)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
+        )
+    }
+
+    /// Tool that changes the user's data (create, update or delete), through the same use case
+    /// as the REST operation. Authorized by [`READ_SCOPE`] and [`WRITE_SCOPE`]: with a token
+    /// without the latter, the call is answered with `403 insufficient_scope` so the client can
+    /// ask the user for that permission.
+    ///
+    /// It is annotated as destructive and not idempotent, the cautious values for a client that
+    /// asks the user before running it; [`WriteTool::additive`] and [`WriteTool::idempotent`]
+    /// relax them when the operation deserves it. See «Write tools» in
+    /// [`guides::mcp`](crate::guides::mcp).
+    pub fn write<S, I, O, F, Fut>(
+        name: &'static str,
+        description: &'static str,
+        state: S,
+        handler: F,
+    ) -> WriteTool<U>
+    where
+        S: Clone + Send + Sync + 'static,
+        I: DeserializeOwned + JsonSchema + Validate + Send + 'static,
+        O: Serialize + JsonSchema + 'static,
+        F: Fn(S, Arc<U>, I) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<O, ApplicationError>> + Send + 'static,
+    {
+        WriteTool {
+            tool: Self::new(name, description, state, handler, Access::Write),
+            annotations: ToolAnnotations::new()
+                .read_only(false)
+                .destructive(true)
+                .idempotent(false)
+                .open_world(false),
+        }
+    }
+
+    fn new<S, I, O, F, Fut>(
+        name: &'static str,
+        description: &'static str,
+        state: S,
+        handler: F,
+        access: Access,
     ) -> Self
     where
         S: Clone + Send + Sync + 'static,
@@ -96,14 +165,7 @@ impl<U: AuthenticatedUser> Tool<U> {
             problems.push("the output must be an object");
         }
         let definition = rmcp::model::Tool::new(name, description, input_schema)
-            .with_raw_output_schema(output_schema)
-            .with_annotations(
-                ToolAnnotations::new()
-                    .read_only(true)
-                    .destructive(false)
-                    .idempotent(true)
-                    .open_world(false),
-            );
+            .with_raw_output_schema(output_schema);
         let handler = Arc::new(handler);
         let call: Call<U> = Arc::new(move |user, arguments| {
             let state = state.clone();
@@ -128,14 +190,56 @@ impl<U: AuthenticatedUser> Tool<U> {
         Self {
             definition,
             call,
+            access,
             problem: (!problems.is_empty()).then(|| problems.join("; ")),
         }
+    }
+
+    fn annotated(mut self, annotations: ToolAnnotations) -> Self {
+        self.definition = self.definition.with_annotations(annotations);
+        self
     }
 
     /// Human-readable title for the client interface.
     pub fn title(mut self, title: &'static str) -> Self {
         self.definition = self.definition.with_title(title);
         self
+    }
+}
+
+/// Tool built with [`Tool::write`], before it is added to [`Tools`]. Only write tools have
+/// [`additive`](Self::additive) and [`idempotent`](Self::idempotent): a read-only tool is both
+/// by definition.
+pub struct WriteTool<U> {
+    tool: Tool<U>,
+    annotations: ToolAnnotations,
+}
+
+impl<U: AuthenticatedUser> WriteTool<U> {
+    /// It only adds data (e.g., creates a product) and never overwrites or deletes existing
+    /// data: annotated as not destructive, so clients may run it with less ceremony.
+    pub fn additive(mut self) -> Self {
+        self.annotations = self.annotations.destructive(false);
+        self
+    }
+
+    /// Repeating it with the same arguments has no further effect (e.g., setting the profile's
+    /// name, deleting a product): a client may retry it safely.
+    pub fn idempotent(mut self) -> Self {
+        self.annotations = self.annotations.idempotent(true);
+        self
+    }
+
+    /// Human-readable title for the client interface.
+    pub fn title(mut self, title: &'static str) -> Self {
+        self.tool = self.tool.title(title);
+        self
+    }
+}
+
+impl<U: AuthenticatedUser> From<WriteTool<U>> for Tool<U> {
+    fn from(write: WriteTool<U>) -> Self {
+        write.tool.annotated(write.annotations)
     }
 }
 
@@ -163,8 +267,9 @@ impl<U: AuthenticatedUser> Tools<U> {
         Self { tools: Vec::new() }
     }
 
-    pub fn tool(mut self, tool: Tool<U>) -> Self {
-        self.tools.push(tool);
+    /// Adds a [`Tool::read_only`] or a [`Tool::write`] tool.
+    pub fn tool(mut self, tool: impl Into<Tool<U>>) -> Self {
+        self.tools.push(tool.into());
         self
     }
 
@@ -193,12 +298,19 @@ impl<U: AuthenticatedUser> Tools<U> {
                 Entry {
                     definition: tool.definition,
                     call: tool.call,
+                    access: tool.access,
                 },
             );
         }
+        let writes = by_name.values().any(|entry| entry.access == Access::Write);
         Ok(Registry {
             definitions: definitions.into(),
             by_name: Arc::new(by_name),
+            scopes: if writes {
+                &[READ_SCOPE, WRITE_SCOPE]
+            } else {
+                &[READ_SCOPE]
+            },
             metrics,
         })
     }
@@ -207,12 +319,14 @@ impl<U: AuthenticatedUser> Tools<U> {
 struct Entry<U> {
     definition: rmcp::model::Tool,
     call: Call<U>,
+    access: Access,
 }
 
 /// Registered tools, shared by all requests.
 pub(crate) struct Registry<U> {
     definitions: Arc<[rmcp::model::Tool]>,
     by_name: Arc<HashMap<String, Entry<U>>>,
+    scopes: &'static [&'static str],
     metrics: McpMetrics,
 }
 
@@ -221,8 +335,24 @@ impl<U> Clone for Registry<U> {
         Self {
             definitions: Arc::clone(&self.definitions),
             by_name: Arc::clone(&self.by_name),
+            scopes: self.scopes,
             metrics: self.metrics.clone(),
         }
+    }
+}
+
+impl<U> Registry<U> {
+    /// Scopes the registered tools need: [`READ_SCOPE`], plus [`WRITE_SCOPE`] if any tool
+    /// writes. The server requests and announces exactly these.
+    pub fn scopes(&self) -> &'static [&'static str] {
+        self.scopes
+    }
+
+    /// Whether `name` is a registered write tool.
+    pub fn writes(&self, name: &str) -> bool {
+        self.by_name
+            .get(name)
+            .is_some_and(|entry| entry.access == Access::Write)
     }
 }
 
@@ -235,11 +365,14 @@ impl<U: AuthenticatedUser> Registry<U> {
         self.by_name.get(name).map(|entry| entry.definition.clone())
     }
 
-    /// `None` if no tool with that name exists.
+    /// `None` if no tool with that name exists. A write tool only runs if the token granted
+    /// [`WRITE_SCOPE`] (`can_write`): this check is the one that protects the data, whatever
+    /// the authorization layer answered before.
     pub async fn call(
         &self,
         name: &str,
         user: Arc<U>,
+        can_write: bool,
         arguments: JsonObject,
     ) -> Option<CallToolResult> {
         let (name, entry) = self.by_name.get_key_value(name)?;
@@ -252,7 +385,11 @@ impl<U: AuthenticatedUser> Registry<U> {
             "gen_ai.tool.name" = %name,
             "error.type" = tracing::field::Empty,
         );
-        let execution = (entry.call)(user, arguments).instrument(span.clone()).await;
+        let execution = if entry.access == Access::Write && !can_write {
+            Execution::InsufficientScope
+        } else {
+            (entry.call)(user, arguments).instrument(span.clone()).await
+        };
         let (result, outcome) = execution.into_result();
         if let Some(error) = outcome.error_type() {
             span.record("error.type", error);
@@ -267,6 +404,7 @@ enum Execution {
     Completed(Value),
     InvalidArguments,
     Invalid(ValidationErrors),
+    InsufficientScope,
     Failed(ApplicationError),
 }
 
@@ -283,6 +421,14 @@ impl Execution {
                     errors: None,
                 }),
                 Outcome::InvalidArguments,
+            ),
+            Self::InsufficientScope => (
+                error_result(&ApiErrorResponse {
+                    code: "insufficient_scope".into(),
+                    message: "The token does not include the required permission".into(),
+                    errors: None,
+                }),
+                Outcome::InsufficientScope,
             ),
             Self::Invalid(errors) => {
                 let (_, body) = ApiError::Validation(errors).into_parts();
@@ -400,6 +546,76 @@ mod tests {
         );
     }
 
+    #[test]
+    fn write_tools_are_annotated_cautiously_unless_relaxed() {
+        let annotations = |tool: Tool<User>| tool.definition.annotations.unwrap();
+        let cautious = annotations(Tool::write("ok", "Desc", (), output::<NoInput>).into());
+        assert_eq!(cautious.read_only_hint, Some(false));
+        assert_eq!(cautious.destructive_hint, Some(true));
+        assert_eq!(cautious.idempotent_hint, Some(false));
+        assert_eq!(cautious.open_world_hint, Some(false));
+
+        let relaxed = annotations(
+            Tool::write("ok", "Desc", (), output::<NoInput>)
+                .additive()
+                .idempotent()
+                .into(),
+        );
+        assert_eq!(relaxed.read_only_hint, Some(false));
+        assert_eq!(relaxed.destructive_hint, Some(false));
+        assert_eq!(relaxed.idempotent_hint, Some(true));
+    }
+
+    #[test]
+    fn the_write_scope_is_requested_only_when_a_tool_writes() {
+        let reads =
+            registry(Tools::new().tool(Tool::read_only("r", "Desc", (), output::<NoInput>)))
+                .unwrap();
+        assert_eq!(reads.scopes(), [READ_SCOPE]);
+        assert!(!reads.writes("r"));
+
+        let writes = registry(
+            Tools::new()
+                .tool(Tool::read_only("r", "Desc", (), output::<NoInput>))
+                .tool(Tool::write("w", "Desc", (), output::<NoInput>)),
+        )
+        .unwrap();
+        assert_eq!(writes.scopes(), [READ_SCOPE, WRITE_SCOPE]);
+        assert!(writes.writes("w"));
+        assert!(!writes.writes("r"));
+        assert!(!writes.writes("unknown"));
+    }
+
+    #[tokio::test]
+    async fn write_tools_do_not_run_without_the_write_scope() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static RAN: AtomicBool = AtomicBool::new(false);
+        async fn write(_: (), _: Arc<User>, _: NoInput) -> Result<Output, ApplicationError> {
+            RAN.store(true, Ordering::SeqCst);
+            Ok(Output { ok: true })
+        }
+        let registry = registry(Tools::new().tool(Tool::write("w", "Desc", (), write))).unwrap();
+
+        let refused = registry
+            .call("w", Arc::new(User), false, JsonObject::new())
+            .await
+            .unwrap();
+        assert_eq!(refused.is_error, Some(true));
+        assert_eq!(
+            refused.structured_content.unwrap()["code"],
+            "insufficient_scope"
+        );
+        assert!(!RAN.load(Ordering::SeqCst));
+
+        let allowed = registry
+            .call("w", Arc::new(User), true, JsonObject::new())
+            .await
+            .unwrap();
+        assert_eq!(allowed.is_error, Some(false));
+        assert!(RAN.load(Ordering::SeqCst));
+    }
+
     async fn missing(_: (), _: Arc<User>, _: NoInput) -> Result<Output, ApplicationError> {
         Err(ApplicationError::NotFound)
     }
@@ -420,7 +636,7 @@ mod tests {
             let user = Arc::clone(&user);
             async move {
                 registry
-                    .call(name, user, arguments.as_object().unwrap().clone())
+                    .call(name, user, true, arguments.as_object().unwrap().clone())
                     .await
             }
         };

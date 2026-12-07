@@ -1,15 +1,19 @@
 //! Secure, resource-bound keyset pagination primitives.
 
-use std::fmt;
+use std::{fmt, marker::PhantomData};
 
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use hmac::{Hmac, KeyInit, Mac};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, MapAccess, Visitor},
+};
 use sha2::Sha256;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
+use validator::{Validate, ValidationErrors};
 
 use crate::error::ConfigError;
 
@@ -63,15 +67,27 @@ pub fn default_page_limit() -> u16 {
 }
 
 /// A page of a listing. Built by [`PageQuery`]; it may gain fields without breaking the API.
+///
+/// `next_cursor` is always in the JSON: the `after` of the next page, or `null` on the last
+/// one, exactly when `has_more` is `false`.
 #[derive(Debug, Serialize, ToSchema)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[schema(
+    description = "A page of results, in the requested order. Request the next one with \
+                   `after` = `next_cursor` and the same filters and order."
+)]
 #[non_exhaustive]
 pub struct CursorPage<T> {
     pub items: Vec<T>,
+    /// The `after` of the next page; `null` on the last page.
+    #[schema(required = true)]
     pub next_cursor: Option<String>,
+    /// Whether there is a next page: `next_cursor` is not `null`.
     pub has_more: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum SortDirection {
     Asc,
@@ -79,16 +95,350 @@ pub enum SortDirection {
     Desc,
 }
 
+/// The standard query parameters of a listing: `limit`, `after`, `sort` and `direction`.
+///
+/// Their rules are declared here once: [`ListQuery`] extracts them from the query string, the
+/// OpenAPI document shows them, and [`PageQuery::new`] enforces them again for callers that do
+/// not go through HTTP (an MCP tool, a job). `S` is the closed enum of sortable fields of the
+/// resource; its `Default` variant is the default order.
+#[wx_api_macros::dto]
+#[derive(Debug, Clone, Deserialize, IntoParams, Validate)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PageRequest<S: ToSchema + Serialize + Default> {
+    /// Maximum number of items in the page.
+    #[serde(default = "default_page_limit")]
+    #[validate(range(min = 1, max = 100))]
+    pub limit: u16,
+    /// `next_cursor` of the previous page, unchanged; keep its filters and order.
+    #[validate(length(min = 1, max = 4096))]
+    pub after: Option<String>,
+    /// Field to sort by.
+    #[serde(default)]
+    #[param(inline)]
+    pub sort: S,
+    /// Sort direction.
+    #[serde(default)]
+    #[param(inline)]
+    pub direction: SortDirection,
+}
+
+impl<S: ToSchema + Serialize + Default> PageRequest<S> {
+    /// The first page with the default size and order, for callers outside HTTP; adjust the
+    /// public fields as needed.
+    pub fn first() -> Self {
+        Self {
+            limit: DEFAULT_PAGE_LIMIT,
+            after: None,
+            sort: S::default(),
+            direction: SortDirection::default(),
+        }
+    }
+}
+
+/// The query string of a listing: the standard [`PageRequest`] parameters and the resource's
+/// own filters `F`.
+///
+/// Use it with [`ValidatedQuery`](crate::http::ValidatedQuery) and in the `params(...)` of
+/// `#[utoipa::path]`, usually through an alias:
+///
+/// ```
+/// # use serde::{Deserialize, Serialize};
+/// # use utoipa::{IntoParams, ToSchema};
+/// # use validator::Validate;
+/// use wx_api::pagination::ListQuery;
+///
+/// #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+/// #[serde(rename_all = "snake_case")]
+/// pub enum ProductSort {
+///     #[default]
+///     Id,
+///     Name,
+/// }
+///
+/// #[wx_api::dto]
+/// #[derive(Debug, Deserialize, IntoParams, Validate)]
+/// #[into_params(parameter_in = Query)]
+/// #[serde(deny_unknown_fields)]
+/// pub struct ProductFilters {
+///     #[validate(length(min = 1, max = 100))]
+///     pub name: Option<String>,
+/// }
+///
+/// pub type ListProductsRequest = ListQuery<ProductSort, ProductFilters>;
+/// ```
+///
+/// The page parameters (`limit`, `after`, `sort`, `direction`) go to `page`; every other
+/// parameter goes to `filters`, so `#[serde(deny_unknown_fields)]` on `F` still rejects
+/// unknown ones. `F` must not have fields with those four names. A listing without filters
+/// uses [`NoFilters`].
+///
+/// It is read from a query string and also from a JSON object, with the same rules: an MCP
+/// tool that lists takes `ListQuery<S, F>` as its input (with the `mcp` feature it implements
+/// `JsonSchema`: one object with the page properties and those of `F`), so REST and MCP share one input
+/// type.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ListQuery<S: ToSchema + Serialize + Default, F = NoFilters> {
+    pub page: PageRequest<S>,
+    pub filters: F,
+}
+
+/// Filters of a listing that has none: any parameter besides the page ones is rejected.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams, Validate)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct NoFilters {}
+
+impl<'de, S, F> Deserialize<'de> for ListQuery<S, F>
+where
+    S: ToSchema + Serialize + DeserializeOwned + Default,
+    F: DeserializeOwned,
+{
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(ListQueryVisitor(PhantomData))
+    }
+}
+
+/// Reads the parameters in one pass: each page parameter is decoded into its field as it comes,
+/// with the format's own rules (a query string parses `limit=20`, JSON requires a number), and
+/// `F` reads every other one, so its `deny_unknown_fields` and defaults keep working. Nothing is
+/// buffered as text, which is what breaks `#[serde(flatten)]` with query strings.
+struct ListQueryVisitor<S, F>(PhantomData<(S, F)>);
+
+impl<'de, S, F> Visitor<'de> for ListQueryVisitor<S, F>
+where
+    S: ToSchema + Serialize + DeserializeOwned + Default,
+    F: DeserializeOwned,
+{
+    type Value = ListQuery<S, F>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the parameters of a listing")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut page = PageFields::default();
+        let filters = F::deserialize(FilterDeserializer {
+            map: &mut map,
+            page: &mut page,
+        })?;
+        // A filters type that does not read the map leaves the rest for the page.
+        while let Some(key) = map.next_key::<String>()? {
+            if !page.read(&key, &mut map)? {
+                return Err(de::Error::unknown_field(&key, PageFields::<S>::NAMES));
+            }
+        }
+        Ok(ListQuery {
+            page: page.into_request(),
+            filters,
+        })
+    }
+}
+
+/// The page parameters read so far.
+struct PageFields<S> {
+    limit: Option<u16>,
+    after: Option<Option<String>>,
+    sort: Option<S>,
+    direction: Option<SortDirection>,
+}
+
+impl<S> Default for PageFields<S> {
+    fn default() -> Self {
+        Self {
+            limit: None,
+            after: None,
+            sort: None,
+            direction: None,
+        }
+    }
+}
+
+impl<S: ToSchema + Serialize + DeserializeOwned + Default> PageFields<S> {
+    /// The fields of [`PageRequest`]; `page_parameters_are_the_page_request_fields` checks that
+    /// they match its documented parameters.
+    const NAMES: &'static [&'static str] = &["limit", "after", "sort", "direction"];
+
+    /// Reads the value of `key` if it is a page parameter.
+    fn read<'de, A: MapAccess<'de>>(&mut self, key: &str, map: &mut A) -> Result<bool, A::Error> {
+        fn once<T, E: de::Error>(
+            slot: &mut Option<T>,
+            value: T,
+            name: &'static str,
+        ) -> Result<(), E> {
+            match slot.replace(value) {
+                Some(_) => Err(E::duplicate_field(name)),
+                None => Ok(()),
+            }
+        }
+        match key {
+            "limit" => once(&mut self.limit, map.next_value()?, "limit")?,
+            "after" => once(&mut self.after, map.next_value()?, "after")?,
+            "sort" => once(&mut self.sort, map.next_value()?, "sort")?,
+            "direction" => once(&mut self.direction, map.next_value()?, "direction")?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Absent parameters take the values of [`PageRequest::first`], the same ones its
+    /// `#[serde(default)]` attributes document (`list_query_defaults_are_the_page_request_ones`).
+    fn into_request(self) -> PageRequest<S> {
+        let mut request = PageRequest::first();
+        if let Some(limit) = self.limit {
+            request.limit = limit;
+        }
+        request.after = self.after.flatten();
+        if let Some(sort) = self.sort {
+            request.sort = sort;
+        }
+        if let Some(direction) = self.direction {
+            request.direction = direction;
+        }
+        request
+    }
+}
+
+/// `F`'s view of the parameters: the same map without the page ones.
+struct FilterDeserializer<'a, A, S> {
+    map: &'a mut A,
+    page: &'a mut PageFields<S>,
+}
+
+impl<'de, A, S> Deserializer<'de> for FilterDeserializer<'_, A, S>
+where
+    A: MapAccess<'de>,
+    S: ToSchema + Serialize + DeserializeOwned + Default,
+{
+    type Error = A::Error;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, A::Error> {
+        visitor.visit_map(self)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
+        option unit unit_struct newtype_struct seq tuple tuple_struct map struct enum identifier
+        ignored_any
+    }
+}
+
+impl<'de, A, S> MapAccess<'de> for FilterDeserializer<'_, A, S>
+where
+    A: MapAccess<'de>,
+    S: ToSchema + Serialize + DeserializeOwned + Default,
+{
+    type Error = A::Error;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, A::Error> {
+        while let Some(key) = self.map.next_key::<String>()? {
+            if !self.page.read(&key, self.map)? {
+                return seed.deserialize(key.into_deserializer()).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, A::Error> {
+        self.map.next_value_seed(seed)
+    }
+}
+
+#[cfg(feature = "mcp")]
+impl<S, F> schemars::JsonSchema for ListQuery<S, F>
+where
+    S: ToSchema + Serialize + Default + schemars::JsonSchema,
+    F: schemars::JsonSchema,
+{
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        format!("ListQuery_{}_{}", S::schema_name(), F::schema_name()).into()
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    /// One object with the page properties and the filters', and the filters' policy for
+    /// unknown properties (`deny_unknown_fields` rejects them).
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = PageRequest::<S>::json_schema(generator);
+        let filters = F::json_schema(generator);
+        if let Some(object) = schema.as_object_mut() {
+            for key in ["properties", "required"] {
+                let Some(extra) = filters.get(key) else {
+                    continue;
+                };
+                match (object.get_mut(key), extra) {
+                    (Some(serde_json::Value::Object(own)), serde_json::Value::Object(extra)) => {
+                        own.extend(extra.clone());
+                    }
+                    (Some(serde_json::Value::Array(own)), serde_json::Value::Array(extra)) => {
+                        own.extend(extra.iter().cloned());
+                    }
+                    _ => {
+                        object.insert(key.to_owned(), extra.clone());
+                    }
+                }
+            }
+            match filters.get("additionalProperties") {
+                Some(policy) => object.insert("additionalProperties".to_owned(), policy.clone()),
+                None => object.remove("additionalProperties"),
+            };
+            object.remove("title");
+        }
+        schema
+    }
+}
+
+impl<S: ToSchema + Serialize + Default, F: Validate> Validate for ListQuery<S, F> {
+    fn validate(&self) -> Result<(), ValidationErrors> {
+        let mut errors = self.page.validate().err().unwrap_or_default();
+        if let Err(filters) = self.filters.validate() {
+            errors.errors_mut().extend(filters.into_errors());
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+}
+
+impl<S, F> IntoParams for ListQuery<S, F>
+where
+    S: ToSchema + Serialize + Default,
+    F: IntoParams,
+{
+    fn into_params(
+        parameter_in_provider: impl Fn() -> Option<utoipa::openapi::path::ParameterIn>,
+    ) -> Vec<utoipa::openapi::path::Parameter> {
+        let mut parameters = PageRequest::<S>::into_params(&parameter_in_provider);
+        parameters.extend(F::into_params(parameter_in_provider));
+        parameters
+    }
+}
+
 /// Entity-specific data needed to encode and validate a keyset cursor.
 pub trait PaginationSpec: fmt::Debug + Clone {
     type Row;
-    type Sort: fmt::Debug + Clone + PartialEq + Serialize + DeserializeOwned;
+    /// Closed enum of sortable fields; its `Default` variant is the default order.
+    type Sort: fmt::Debug + Clone + PartialEq + Default + Serialize + DeserializeOwned + ToSchema;
     type Filters: fmt::Debug + Clone + PartialEq + Serialize + DeserializeOwned;
     type Position: fmt::Debug + Clone + Serialize + DeserializeOwned;
 
     const RESOURCE: &'static str;
 
     fn position(row: &Self::Row, sort: &Self::Sort) -> Self::Position;
+    /// Whether `position` is the variant `sort` produces. The cursor is signed, so its values
+    /// came from [`position`](Self::position) and do not need checking again here.
     fn position_matches(position: &Self::Position, sort: &Self::Sort) -> bool;
 }
 
@@ -154,19 +504,24 @@ struct CursorEnvelope<S, F, P> {
 }
 
 impl<P: PaginationSpec> PageQuery<P> {
+    /// Verifies the cursor of `page` against its order and the `filters`. The rules of
+    /// [`PageRequest`] are checked again, for callers that do not extract it from HTTP; they
+    /// fail as [`PaginationError::InvalidCursor`].
     pub fn new(
-        limit: u16,
-        sort: P::Sort,
-        direction: SortDirection,
+        page: PageRequest<P::Sort>,
         filters: P::Filters,
-        after: Option<&str>,
         signer: &CursorSigner,
     ) -> Result<Self, PaginationError> {
-        if !(1..=100).contains(&limit) {
-            return Err(PaginationError::InvalidCursor);
-        }
+        page.validate()
+            .map_err(|_| PaginationError::InvalidCursor)?;
+        let PageRequest {
+            limit,
+            after,
+            sort,
+            direction,
+        } = page;
         let after = after
-            .map(|token| decode_cursor::<P>(token, &sort, direction, &filters, signer))
+            .map(|token| decode_cursor::<P>(&token, &sort, direction, &filters, signer))
             .transpose()?;
         Ok(Self {
             limit,
@@ -289,8 +644,9 @@ mod tests {
 
     use super::*;
 
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
     enum Sort {
+        #[default]
         Name,
         Id,
     }
@@ -353,6 +709,44 @@ mod tests {
     }
 
     #[test]
+    fn page_parameters_are_the_page_request_fields() {
+        let documented: Vec<String> = PageRequest::<Sort>::into_params(|| None)
+            .into_iter()
+            .map(|parameter| parameter.name)
+            .collect();
+        assert_eq!(documented, PageFields::<Sort>::NAMES);
+    }
+
+    #[test]
+    fn list_query_defaults_are_the_page_request_ones() {
+        let request: PageRequest<Sort> = serde_json::from_value(serde_json::json!({})).unwrap();
+        let query: ListQuery<Sort> = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(query.page.limit, request.limit);
+        assert_eq!(query.page.after, request.after);
+        assert_eq!(query.page.sort, request.sort);
+        assert_eq!(query.page.direction, request.direction);
+    }
+
+    #[test]
+    fn documented_page_rules_match_the_internal_limits() {
+        let parameters = serde_json::to_value(PageRequest::<Sort>::into_params(|| None)).unwrap();
+        let schema = |name: &str| {
+            parameters
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|parameter| parameter["name"] == name)
+                .unwrap()["schema"]
+                .clone()
+        };
+        assert_eq!(schema("limit")["default"], DEFAULT_PAGE_LIMIT);
+        assert_eq!(schema("after")["maxLength"], MAX_CURSOR_LENGTH);
+        let first = PageRequest::<Sort>::first();
+        assert_eq!(first.limit, DEFAULT_PAGE_LIMIT);
+        assert!(first.validate().is_ok());
+    }
+
+    #[test]
     fn pagination_error_preserves_internal_source_and_supports_anyhow_conversion() {
         let error = PaginationError::Internal(anyhow::anyhow!("cursor encoding failure"));
         assert!(error.to_string().contains("cursor encoding failure"));
@@ -377,7 +771,24 @@ mod tests {
         after: Option<&str>,
         key: &CursorSigner,
     ) -> Result<PageQuery<Users>, PaginationError> {
-        PageQuery::<Users>::new(limit, Sort::Name, SortDirection::Asc, filters(), after, key)
+        PageQuery::<Users>::new(
+            request(limit, Sort::Name, SortDirection::Asc, after),
+            filters(),
+            key,
+        )
+    }
+    fn request(
+        limit: u16,
+        sort: Sort,
+        direction: SortDirection,
+        after: Option<&str>,
+    ) -> PageRequest<Sort> {
+        PageRequest {
+            limit,
+            after: after.map(str::to_owned),
+            sort,
+            direction,
+        }
     }
     fn assert_invalid(error: PaginationError) {
         match error {
@@ -412,11 +823,8 @@ mod tests {
             .unwrap();
         assert_invalid(
             PageQuery::<Teams>::new(
-                2,
-                Sort::Name,
-                SortDirection::Asc,
+                request(2, Sort::Name, SortDirection::Asc, Some(&token)),
                 filters(),
-                Some(&token),
                 &key,
             )
             .unwrap_err(),
@@ -424,33 +832,24 @@ mod tests {
         assert_invalid(query(2, Some(&token), &signer(4)).unwrap_err());
         assert_invalid(
             PageQuery::<Users>::new(
-                2,
-                Sort::Id,
-                SortDirection::Asc,
+                request(2, Sort::Id, SortDirection::Asc, Some(&token)),
                 filters(),
-                Some(&token),
                 &key,
             )
             .unwrap_err(),
         );
         assert_invalid(
             PageQuery::<Users>::new(
-                2,
-                Sort::Name,
-                SortDirection::Desc,
+                request(2, Sort::Name, SortDirection::Desc, Some(&token)),
                 filters(),
-                Some(&token),
                 &key,
             )
             .unwrap_err(),
         );
         assert_invalid(
             PageQuery::<Users>::new(
-                2,
-                Sort::Name,
-                SortDirection::Asc,
+                request(2, Sort::Name, SortDirection::Asc, Some(&token)),
                 Filters { search: None },
-                Some(&token),
                 &key,
             )
             .unwrap_err(),

@@ -54,11 +54,13 @@ async fn protected(CurrentUser(user): CurrentUser<ConsumerUser>) -> String {
 async fn public_api_composes_authentication_router_and_openapi() {
     let make_app = || {
         Application::new(
+            wx_api::ServiceInfo::new("consumer smoke test", "1"),
             Router::new()
                 .route("/protected", get(protected))
                 .with_state(AuthService::new(TestProvider, TestResolver)),
             wx_api::utoipa::openapi::OpenApi::new(
-                wx_api::utoipa::openapi::Info::new("consumer smoke test", "1"),
+                // Replaced by the service info.
+                wx_api::utoipa::openapi::Info::new("utoipa-axum", "0.3.0"),
                 wx_api::utoipa::openapi::Paths::new(),
             ),
         )

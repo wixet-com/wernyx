@@ -12,3 +12,16 @@ Format: `NNNN-title.md`, numbered in order and in English. A record is not rewri
 | [0002 — Optional OpenTelemetry traces from the `tracing` spans](0002-opentelemetry-traces.md) | Accepted |
 | [0003 — English for code and documentation](0003-english-texts.md) | Accepted |
 | [0004 — aws-lc-rs as the TLS provider for PostgreSQL](0004-aws-lc-rs-tls-provider.md) | Accepted |
+| [0005 — Routes declared once, from `#[utoipa::path]`](0005-routes-declared-once.md) | Accepted |
+| [0006 — Core error responses added to OpenAPI by inference](0006-core-error-responses-in-openapi.md) | Accepted |
+| [0007 — Input rules declared once, documented by a macro](0007-input-rules-declared-once.md) | Accepted |
+| [0008 — OpenAPI security and input derived from the handler's signature](0008-security-derived-from-the-signature.md) | Accepted |
+| [0009 — Page parameters declared once, in the core](0009-page-parameters-declared-once.md) | Accepted |
+| [0010 — Resource conventions live outside the core, in `wx-resource`](0010-resource-conventions-outside-the-core.md) | Accepted |
+| [0011 — MCP write tools behind their own scope](0011-mcp-write-tools.md) | Accepted |
+| [0012 — A listing's keyset specification declared once](0012-keyset-specification-declared-once.md) | Accepted |
+| [0013 — Router states derive `FromRef`, also when generic](0013-router-state-derives-from-ref.md) | Accepted |
+| [0014 — The service's info is required, and the served document is ready for client generators](0014-service-info-and-client-ready-documents.md) | Accepted |
+| [0015 — A change's fields may be left out, never `null`](0015-changes-are-optional-not-nullable.md) | Accepted |
+| [0016 — Each error response lists its codes, and a `409` is declared once](0016-error-codes-in-the-contract.md) | Accepted |
+| [0017 — Responses are not stored by default](0017-responses-are-not-stored-by-default.md) | Accepted |

@@ -42,7 +42,7 @@ They follow the OpenTelemetry semantic conventions:
 | `db.client.connection.count` | Observable UpDownCounter | `db.client.connection.state` (`idle`/`used`), `db.client.connection.pool.name` |
 | `db.client.connection.max` | Observable UpDownCounter | `db.client.connection.pool.name` |
 | `db.client.connection.pending_requests` | Observable UpDownCounter | `db.client.connection.pool.name` |
-| `mcp.server.operation.duration` (s) | Histogram | Only with `.mcp()`: `mcp.method.name` (`tools/call`), `gen_ai.tool.name` (a registered tool), `error.type` on failure (`invalid_arguments`, `validation_error`, `not_found`, `forbidden`, `conflict`, `invalid_cursor`, `service_unavailable`, `internal_error`) |
+| `mcp.server.operation.duration` (s) | Histogram | Only with `.mcp()`: `mcp.method.name` (`tools/call`), `gen_ai.tool.name` (a registered tool), `error.type` on failure (`invalid_arguments`, `validation_error`, `not_found`, `forbidden`, `insufficient_scope`, `conflict`, `invalid_cursor`, `service_unavailable`, `internal_error`) |
 
 - `http.route` is the Axum template (`/users/{id}`), never the concrete path. Unknown routes (`404` without a template) omit the attribute.
 - Non-standard methods are grouped as `_OTHER`.

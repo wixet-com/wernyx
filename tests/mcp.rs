@@ -120,6 +120,19 @@ async fn anonymous_requests_get_the_oauth_challenge() {
 }
 
 #[tokio::test]
+async fn responses_with_user_data_and_errors_are_not_stored() {
+    let client = McpTestClient::authenticated(ana(), tools());
+    for (token, status) in [
+        (Some(testing::TOKEN), StatusCode::OK),
+        (None, StatusCode::UNAUTHORIZED),
+    ] {
+        let response = client.send(list_request(token)).await;
+        assert_eq!(response.status(), status);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    }
+}
+
+#[tokio::test]
 async fn invalid_tokens_are_rejected_without_details() {
     let client = McpTestClient::authenticated(ana(), tools());
     for token in ["forged", ""] {
@@ -155,7 +168,10 @@ async fn identities_without_a_local_user_are_forbidden() {
     let client = McpTestClient::unlinked(tools());
     let response = client.send(list_request(Some(testing::TOKEN))).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert_eq!(testing::json_body(response).await["code"], "forbidden");
+    assert_eq!(
+        testing::json_body(response).await["code"],
+        "account_not_linked"
+    );
 }
 
 #[tokio::test]
@@ -345,4 +361,197 @@ async fn stateless_protocol_works_without_initialize() {
     assert_eq!(call.status(), StatusCode::OK);
     let call = testing::json_body(call).await;
     assert_eq!(call["result"]["structuredContent"]["id"], json!(ana().id));
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+enum ItemSort {
+    #[default]
+    Id,
+    Name,
+}
+
+#[derive(Deserialize, JsonSchema, Validate)]
+#[serde(deny_unknown_fields)]
+struct ItemFilters {
+    #[validate(length(min = 3, max = 50))]
+    name: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Echo {
+    limit: u16,
+    sort: ItemSort,
+    name: Option<String>,
+}
+
+/// A listing tool takes the same `ListQuery` as the REST operation.
+async fn list_items(
+    _: (),
+    _: Arc<User>,
+    query: wx_api::pagination::ListQuery<ItemSort, ItemFilters>,
+) -> Result<Echo, ApplicationError> {
+    Ok(Echo {
+        limit: query.page.limit,
+        sort: query.page.sort,
+        name: query.filters.name,
+    })
+}
+
+#[tokio::test]
+async fn listing_tools_take_the_rest_list_query() {
+    let client = McpTestClient::authenticated(
+        ana(),
+        Tools::new().tool(Tool::read_only("list_items", "Lists items", (), list_items)),
+    );
+    let tools = client.list_tools().await;
+    let input = &tools[0]["inputSchema"];
+    assert_eq!(input["properties"]["limit"]["maximum"], 100);
+    assert_eq!(input["properties"]["name"]["minLength"], 3);
+    assert_eq!(input["additionalProperties"], false);
+
+    let output = client.call_tool("list_items", json!({})).await;
+    assert!(!output.is_error);
+    assert_eq!(
+        output.content,
+        json!({ "limit": 20, "sort": "id", "name": null })
+    );
+    let output = client
+        .call_tool(
+            "list_items",
+            json!({ "limit": 5, "sort": "name", "name": "abc" }),
+        )
+        .await;
+    assert_eq!(
+        output.content,
+        json!({ "limit": 5, "sort": "name", "name": "abc" })
+    );
+
+    let output = client
+        .call_tool("list_items", json!({ "limit": 0, "name": "ab" }))
+        .await;
+    assert_eq!(output.content["code"], "validation_error");
+    assert!(output.content["errors"]["limit"].is_array());
+    assert!(output.content["errors"]["name"].is_array());
+    let output = client
+        .call_tool("list_items", json!({ "owner_id": "x" }))
+        .await;
+    assert_eq!(output.content["code"], "invalid_arguments");
+}
+
+#[derive(Deserialize, JsonSchema, Validate)]
+#[serde(deny_unknown_fields)]
+struct Rename {
+    #[validate(length(min = 3, max = 50))]
+    name: String,
+}
+
+/// Write tool: the owner is still the token's user.
+async fn rename(_: (), user: Arc<User>, input: Rename) -> Result<Owner, ApplicationError> {
+    Ok(Owner {
+        owner_id: user.id,
+        name: input.name,
+    })
+}
+
+fn writing_tools() -> Tools<User> {
+    tools().tool(
+        Tool::write("rename", "Renames the user's profile", (), rename)
+            .idempotent()
+            .title("Rename"),
+    )
+}
+
+#[tokio::test]
+async fn servers_with_write_tools_request_and_announce_the_write_scope() {
+    let client = McpTestClient::authenticated(ana(), writing_tools());
+    let response = client.send(list_request(None)).await;
+    assert_eq!(
+        challenge(&response),
+        format!("Bearer resource_metadata=\"{METADATA}\", scope=\"mcp:read mcp:write\"")
+    );
+    let response = client
+        .send(
+            Request::get("/.well-known/oauth-protected-resource/mcp")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(
+        testing::json_body(response).await["scopes_supported"],
+        json!(["mcp:read", "mcp:write"])
+    );
+    // `mcp:write` alone gives no access: reading is the base of every token.
+    let response = client
+        .send(list_request(Some(testing::TOKEN_WITHOUT_SCOPE)))
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn write_tools_are_annotated_and_run_with_the_write_scope() {
+    let client = McpTestClient::authenticated(ana(), writing_tools());
+    let tools = client.list_tools().await;
+    let rename = tools.iter().find(|tool| tool["name"] == "rename").unwrap();
+    assert_eq!(rename["title"], "Rename");
+    assert_eq!(rename["annotations"]["readOnlyHint"], false);
+    assert_eq!(rename["annotations"]["destructiveHint"], true);
+    assert_eq!(rename["annotations"]["idempotentHint"], true);
+
+    let output = client.call_tool("rename", json!({ "name": "Ana" })).await;
+    assert!(!output.is_error);
+    assert_eq!(
+        output.content,
+        json!({ "owner_id": ana().id, "name": "Ana" })
+    );
+    let output = client
+        .call_tool(
+            "rename",
+            json!({ "name": "Ana", "owner_id": uuid::Uuid::nil() }),
+        )
+        .await;
+    assert_eq!(output.content["code"], "invalid_arguments");
+}
+
+#[tokio::test]
+async fn read_only_tokens_get_a_step_up_challenge_for_write_tools() {
+    let client = McpTestClient::authenticated(ana(), writing_tools());
+    let read_only = |body| testing::request(Some(testing::READ_ONLY_TOKEN), body);
+
+    // Reading keeps working, and the write tools are listed so the agent knows they exist.
+    let response = client.send(read_only(rpc("tools/list", json!({})))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        testing::json_body(response).await["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let call = rpc("tools/call", json!({ "name": "whoami", "arguments": {} }));
+    let response = client.send(read_only(call)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        testing::json_body(response).await["result"]["isError"],
+        false
+    );
+
+    let call = rpc(
+        "tools/call",
+        json!({ "name": "rename", "arguments": { "name": "Ana" } }),
+    );
+    let response = client.send(read_only(call)).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        challenge(&response),
+        format!(
+            "Bearer error=\"insufficient_scope\", scope=\"mcp:read mcp:write\", resource_metadata=\"{METADATA}\""
+        )
+    );
+    assert_eq!(
+        testing::json_body(response).await["code"],
+        "insufficient_scope"
+    );
 }

@@ -330,7 +330,7 @@ where
         match resolve_request_user(parts, state).await? {
             ResolvedUser::User(user) => Ok(Self(user)),
             ResolvedUser::Anonymous => Err(ApiError::Unauthorized),
-            ResolvedUser::Unlinked => Err(ApiError::Forbidden),
+            ResolvedUser::Unlinked => Err(ApiError::AccountNotLinked),
         }
     }
 }
@@ -349,7 +349,7 @@ where
         match resolve_request_user(parts, state).await? {
             ResolvedUser::User(user) => Ok(Self(Some(user))),
             ResolvedUser::Anonymous => Ok(Self(None)),
-            ResolvedUser::Unlinked => Err(ApiError::Forbidden),
+            ResolvedUser::Unlinked => Err(ApiError::AccountNotLinked),
         }
     }
 }
@@ -553,7 +553,7 @@ mod tests {
             .with_state(service);
         let response = app.oneshot(Request::new(Body::empty())).await.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        assert_eq!(body_json(response).await["code"], "forbidden");
+        assert_eq!(body_json(response).await["code"], "account_not_linked");
         let (service, _, _) = setup(ProviderResult::Identity, None, false);
         let response = Router::new()
             .route(

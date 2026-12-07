@@ -1,24 +1,27 @@
 //! Authorization of every request to `/mcp` and protected resource metadata (RFC 9728).
 //!
-//! Fixed order: `Host` and `Origin`, token (signature, issuer, audience, type and user), scope
-//! and local user. Only a request that passes everything reaches rmcp, with the user hydrated in
-//! its extensions.
+//! Fixed order: `Host` and `Origin`, token (signature, issuer, audience, type and user), scopes
+//! and local user. Only a request that passes everything reaches rmcp, with the user and whether
+//! the token allows writing in its extensions.
 
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use axum::{
     Json, Router,
+    body::{Body, to_bytes},
     extract::{Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
     routing::get,
 };
+use serde::Deserialize;
 use serde_json::json;
 
 use super::{
+    MAX_REQUEST_BODY_BYTES,
     config::{METADATA_PATH, McpConfig, PATH},
-    tools::READ_SCOPE,
+    tools::{READ_SCOPE, Registry, WRITE_SCOPE},
 };
 use crate::{
     auth::{AuthIdentity, AuthenticatedUser, ResolverAdapter, bearer_token},
@@ -50,12 +53,19 @@ impl TokenVerifier for crate::auth::providers::jwt::ResourceVerifier {
     }
 }
 
-/// Local user of the request, read by the tool dispatch.
-pub(crate) struct McpUser<U>(pub Arc<U>);
+/// Local user of the request and whether its token has [`WRITE_SCOPE`], read by the tool
+/// dispatch.
+pub(crate) struct McpUser<U> {
+    pub user: Arc<U>,
+    pub can_write: bool,
+}
 
 impl<U> Clone for McpUser<U> {
     fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
+        Self {
+            user: Arc::clone(&self.user),
+            can_write: self.can_write,
+        }
     }
 }
 
@@ -64,6 +74,8 @@ pub(crate) struct Authorization<U> {
     pub allowed_origins: Arc<[HeaderValue]>,
     pub verifier: Arc<dyn TokenVerifier>,
     pub resolver: Arc<dyn ResolverAdapter<U>>,
+    /// Which tools write, and so the scopes the server requests.
+    pub registry: Registry<U>,
 }
 
 impl<U> Clone for Authorization<U> {
@@ -73,6 +85,7 @@ impl<U> Clone for Authorization<U> {
             allowed_origins: Arc::clone(&self.allowed_origins),
             verifier: Arc::clone(&self.verifier),
             resolver: Arc::clone(&self.resolver),
+            registry: self.registry.clone(),
         }
     }
 }
@@ -94,34 +107,70 @@ pub(crate) async fn authorize<U: AuthenticatedUser>(
         return rejected("origin_not_allowed", "Request origin not allowed");
     }
     let config = &authorization.config;
+    let scopes = authorization.registry.scopes();
     let token = match bearer_token(&parts) {
         Ok(Some(token)) => token,
-        Ok(None) => return challenge(config, None),
-        Err(_) => return challenge(config, Some("invalid_token")),
+        Ok(None) => return challenge(config, scopes, None),
+        Err(_) => return challenge(config, scopes, Some("invalid_token")),
     };
     let verified = match authorization.verifier.verify(token).await {
         Ok(verified) => verified,
         Err(ApiError::AuthenticationUnavailable) => {
             return ApiError::AuthenticationUnavailable.into_response();
         }
-        Err(_) => return challenge(config, Some("invalid_token")),
+        Err(_) => return challenge(config, scopes, Some("invalid_token")),
     };
-    if !verified.scopes.iter().any(|scope| scope == READ_SCOPE) {
-        return insufficient_scope(config);
+    let granted = |wanted: &str| verified.scopes.iter().any(|scope| scope == wanted);
+    if !granted(READ_SCOPE) {
+        return insufficient_scope(config, scopes);
     }
+    let can_write = granted(WRITE_SCOPE);
+    // A write tool called without the permission gets the HTTP challenge MCP clients use to ask
+    // the user for more scopes (step-up). Only these requests are read here; the tool dispatch
+    // checks `can_write` again, so this is the signal for the client, not the protection.
+    let body = if can_write || !scopes.contains(&WRITE_SCOPE) {
+        body
+    } else {
+        let Ok(bytes) = to_bytes(body, MAX_REQUEST_BODY_BYTES).await else {
+            return payload_too_large();
+        };
+        if called_tool(&bytes).is_some_and(|name| authorization.registry.writes(&name)) {
+            return insufficient_scope(config, scopes);
+        }
+        Body::from(bytes)
+    };
     let user = match authorization.resolver.resolve(&verified.identity).await {
         Ok(Some(user)) => user,
         // Valid identity without a local account (e.g., without email and name for sign-up).
-        Ok(None) => return ApiError::Forbidden.into_response(),
+        Ok(None) => return ApiError::AccountNotLinked.into_response(),
         Err(error) => return ApiError::Internal(error).into_response(),
     };
     crate::observability::record_user_id(user.id());
-    parts.extensions.insert(McpUser(Arc::new(user)));
+    parts.extensions.insert(McpUser {
+        user: Arc::new(user),
+        can_write,
+    });
     next.run(Request::from_parts(parts, body)).await
 }
 
-/// `401` that starts the client's OAuth flow: where the metadata is and which scope to request.
-fn challenge(config: &McpConfig, error: Option<&str>) -> Response {
+/// Name of the tool a `tools/call` message invokes; `None` for anything else, which reaches rmcp
+/// unchanged.
+fn called_tool(body: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Message {
+        method: String,
+        params: Option<Params>,
+    }
+    #[derive(Deserialize)]
+    struct Params {
+        name: String,
+    }
+    let message: Message = serde_json::from_slice(body).ok()?;
+    (message.method == "tools/call").then_some(message.params?.name)
+}
+
+/// `401` that starts the client's OAuth flow: where the metadata is and which scopes to request.
+fn challenge(config: &McpConfig, scopes: &[&str], error: Option<&str>) -> Response {
     let mut response = ApiError::Unauthorized.into_response();
     let error = error
         .map(|error| format!("error=\"{error}\", "))
@@ -129,15 +178,17 @@ fn challenge(config: &McpConfig, error: Option<&str>) -> Response {
     set_challenge(
         &mut response,
         format!(
-            "Bearer {error}resource_metadata=\"{}\", scope=\"{READ_SCOPE}\"",
-            config.metadata_url
+            "Bearer {error}resource_metadata=\"{}\", scope=\"{}\"",
+            config.metadata_url,
+            scopes.join(" ")
         ),
     );
     response
 }
 
-/// `403` for a valid token without the scope: the client may request another with more permissions.
-fn insufficient_scope(config: &McpConfig) -> Response {
+/// `403` for a valid token without a scope it needs: the client may request another with the
+/// scopes listed in the challenge.
+fn insufficient_scope(config: &McpConfig, scopes: &[&str]) -> Response {
     let mut response = (
         StatusCode::FORBIDDEN,
         Json(error_body(
@@ -149,11 +200,25 @@ fn insufficient_scope(config: &McpConfig) -> Response {
     set_challenge(
         &mut response,
         format!(
-            "Bearer error=\"insufficient_scope\", scope=\"{READ_SCOPE}\", resource_metadata=\"{}\"",
+            "Bearer error=\"insufficient_scope\", scope=\"{}\", resource_metadata=\"{}\"",
+            scopes.join(" "),
             config.metadata_url
         ),
     );
     response
+}
+
+/// The same answer rmcp gives to a body over [`MAX_REQUEST_BODY_BYTES`]. A body that cannot be
+/// read for another reason (the client went away) gets it too: nobody reads it.
+fn payload_too_large() -> Response {
+    (
+        StatusCode::PAYLOAD_TOO_LARGE,
+        Json(error_body(
+            "payload_too_large",
+            "Request body exceeds the allowed size",
+        )),
+    )
+        .into_response()
 }
 
 fn set_challenge(response: &mut Response, value: String) {
@@ -178,11 +243,15 @@ fn error_body(code: &str, message: &str) -> ApiErrorResponse {
 }
 
 /// Public metadata routes: the client queries them before having a token.
-pub(crate) fn metadata_router(config: &McpConfig, authorization_server: &str) -> Router {
+pub(crate) fn metadata_router(
+    config: &McpConfig,
+    authorization_server: &str,
+    scopes: &[&str],
+) -> Router {
     let document = Arc::new(json!({
         "resource": config.resource,
         "authorization_servers": [authorization_server],
-        "scopes_supported": [READ_SCOPE],
+        "scopes_supported": scopes,
         "bearer_methods_supported": ["header"],
     }));
     let handler = move || {
