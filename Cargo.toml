@@ -8,7 +8,7 @@ version = "0.2.0"
 edition = "2024"
 # MSRV: raising it is a breaking change. With `resolver = "3"`, `cargo update` respects this value.
 rust-version = "1.89"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 repository = "https://github.com/wixet-limited/wixet-api"
 
 [package]
@@ -21,7 +21,7 @@ license.workspace = true
 repository.workspace = true
 publish = false
 readme = "README.md"
-include = ["Cargo.toml", "README.md", "CHANGELOG.md", "LICENSE-APACHE", "LICENSE-MIT", "docs/**", "src/**", "tests/**", "examples/**"]
+include = ["Cargo.toml", "README.md", "CHANGELOG.md", "LICENSE", "docs/**", "src/**", "tests/**", "examples/**"]
 
 [package.metadata.docs.rs]
 all-features = true

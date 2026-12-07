@@ -3,7 +3,7 @@
 
 [licenses]
 # Permissive licenses that allow using and redistributing the project, also inside
-# proprietary products, under its own `MIT OR Apache-2.0`. A new dependency with another
+# proprietary products, under its own `MIT`. A new dependency with another
 # license fails the check: review it before adding it here.
 allow = [
     "Apache-2.0",

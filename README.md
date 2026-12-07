@@ -109,17 +109,12 @@ Each application pins the version with the tag (`wx-api = { git = "…", tag = "
 
 ## Documentation distribution
 
-`docs/`, `README.md`, `CHANGELOG.md`, `examples/` and the license files are included in the Cargo package. Rustdoc embeds the guides with `include_str!`; it does not need files from an application's repository. The docs.rs metadata enables all features to document the available interfaces.
+`docs/`, `README.md`, `CHANGELOG.md`, `examples/` and `LICENSE` are included in the Cargo package. Rustdoc embeds the guides with `include_str!`; it does not need files from an application's repository. The docs.rs metadata enables all features to document the available interfaces.
 
 For now it is used as a local dependency: the reference application, `wx-api-example`, is a separate repository cloned next to this one that declares `wx-api = { path = "../wx-api" }`. It has not been published on crates.io nor has documentation been deployed to docs.rs. Each application's specific documentation must link to these guides without keeping copies. Do not log credentials, tokens, HMAC keys or full connection URLs.
 
 ## License
 
-Licensed under either of
+Licensed under the [MIT license](LICENSE).
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
-- MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
-
-at your option.
-
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this work by you shall be licensed as above, without any additional terms or conditions.

@@ -22,4 +22,4 @@ A local hook can be skipped with `git commit --no-verify`: do not do it. If an a
 
 ## License of contributions
 
-The project is licensed under `MIT OR Apache-2.0` (see the README). Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+The project is licensed under `MIT` (see `LICENSE`). Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this work by you shall be licensed under the MIT license, without any additional terms or conditions.
