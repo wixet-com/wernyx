@@ -1,0 +1,133 @@
+# Same checks as `just release-check`, except `changelog`, which only makes sense before
+# tagging a release.
+#
+# wx-resource depends on wx-api by path (`../wx-api`), so every job that builds it checks out
+# both repositories side by side. If wx-api is private, create a `WX_API_TOKEN` secret with
+# read access to it (a fine-grained token with "Contents: read"); for a public wx-api the
+# default token is enough. `WX_API_REF` (repository variable) selects the wx-api branch or tag.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+defaults:
+  run:
+    working-directory: wx-resource
+
+jobs:
+  check:
+    name: fmt, clippy and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: wx-resource
+      - uses: actions/checkout@v7
+        with:
+          repository: wixet-limited/wixet-api
+          ref: ${{ vars.WX_API_REF || 'master' }}
+          token: ${{ secrets.WX_API_TOKEN || github.token }}
+          path: wx-api
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wx-resource
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just check
+
+  msrv:
+    name: MSRV
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: wx-resource
+      - uses: actions/checkout@v7
+        with:
+          repository: wixet-limited/wixet-api
+          ref: ${{ vars.WX_API_REF || 'master' }}
+          token: ${{ secrets.WX_API_TOKEN || github.token }}
+          path: wx-api
+      # `just msrv` installs the toolchain declared in `rust-version`.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wx-resource
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just msrv
+
+  docs:
+    name: rustdoc and package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: wx-resource
+      - uses: actions/checkout@v7
+        with:
+          repository: wixet-limited/wixet-api
+          ref: ${{ vars.WX_API_REF || 'master' }}
+          token: ${{ secrets.WX_API_TOKEN || github.token }}
+          path: wx-api
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wx-resource
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just docs
+
+  deny:
+    name: dependency advisories and licenses
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: wx-resource
+      - uses: actions/checkout@v7
+        with:
+          repository: wixet-limited/wixet-api
+          ref: ${{ vars.WX_API_REF || 'master' }}
+          token: ${{ secrets.WX_API_TOKEN || github.token }}
+          path: wx-api
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: wx-resource/Cargo.toml
+          command: check advisories licenses
+          arguments: --all-features
+
+  authorship:
+    name: authorship policy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: wx-resource
+          # The whole history, and the branch head rather than GitHub's merge commit.
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just authorship

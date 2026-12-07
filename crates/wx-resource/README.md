@@ -31,7 +31,7 @@ utoipa = "6.0.0"                                         # used by the generated
 
 ## Development
 
-Run `just hooks` once after cloning (authorship policy, see `CONTRIBUTING.md`). `just check`, `just docs`, `just msrv` and `just deny` validate the crate; after a public change, also run `just check` in `../wx-api-example`, which uses it.
+Run `just hooks` once after cloning (authorship policy, see `CONTRIBUTING.md`). `just check`, `just docs`, `just msrv` and `just deny` validate the crate; after a public change, also run `just check` in `../wx-api-example`, which uses it. GitHub Actions (`.github/workflows/ci.yml`) runs the same checks and `just authorship`, with wx-api checked out next to this repository; if wx-api is private, create a `WX_API_TOKEN` secret with read access to it, and select its branch or tag with the `WX_API_REF` variable.
 
 ## Versioning
 
@@ -39,4 +39,4 @@ Same rules as `wx-api` (semantic versioning, `0.x` minor for breaking changes, M
 
 ## License
 
-`MIT OR Apache-2.0`, at your option.
+Licensed under the [MIT license](LICENSE).
