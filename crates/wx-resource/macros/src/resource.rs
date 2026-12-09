@@ -771,19 +771,19 @@ impl Declaration {
                 inner_input.as_ref(),
                 &inner_item,
             )
+        } else if let (Kind::List | Kind::Create, Some(parent)) = (operation.kind, &self.parent) {
+            self.nested_operation(
+                operation.kind,
+                parent,
+                nouns,
+                &tag,
+                &collection,
+                inner_input.as_ref(),
+                inner_pagination.as_ref(),
+                &inner_item,
+            )
         } else {
             match operation.kind {
-                Kind::List | Kind::Create if let Some(parent) = &self.parent => self
-                    .nested_operation(
-                        operation.kind,
-                        parent,
-                        nouns,
-                        &tag,
-                        &collection,
-                        inner_input.as_ref(),
-                        inner_pagination.as_ref(),
-                        &inner_item,
-                    ),
                 Kind::List => (
                     format!(
                         "Lists the authenticated user's {plural}.\n\nReturns one page; pass its \
