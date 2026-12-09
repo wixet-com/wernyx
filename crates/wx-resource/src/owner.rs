@@ -99,6 +99,77 @@ impl<'de, F: Deserialize<'de>> Deserialize<'de> for Scoped<F> {
     }
 }
 
+/// A nested listing's filters scoped to their owner and their parent: what the cursor of a
+/// listing under a parent (`/products/{product_id}/variants`) is bound to.
+///
+/// [`Crud::list_in`](crate::crud::Crud::list_in) builds it from the authenticated [`Owner`], the
+/// parent's id from the path and the client's filters, so a cursor issued for one parent or one
+/// user is rejected for another one. Like [`Scoped`], it deserializes only to check a signed
+/// cursor against the current request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopedIn<F> {
+    owner: Owner,
+    parent: Uuid,
+    filters: F,
+}
+
+impl<F> ScopedIn<F> {
+    pub fn new(owner: Owner, parent: Uuid, filters: F) -> Self {
+        Self {
+            owner,
+            parent,
+            filters,
+        }
+    }
+
+    pub fn owner(&self) -> Owner {
+        self.owner
+    }
+
+    /// The parent's id, from the path: the repository checks that it belongs to the owner.
+    pub fn parent(&self) -> Uuid {
+        self.parent
+    }
+
+    pub fn filters(&self) -> &F {
+        &self.filters
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScopedInFields<F> {
+    owner: Uuid,
+    parent: Uuid,
+    filters: F,
+}
+
+impl<F: Serialize> Serialize for ScopedIn<F> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        ScopedInFields {
+            owner: self.owner.0,
+            parent: self.parent,
+            filters: &self.filters,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de, F: Deserialize<'de>> Deserialize<'de> for ScopedIn<F> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let ScopedInFields {
+            owner,
+            parent,
+            filters,
+        } = ScopedInFields::deserialize(deserializer)?;
+        Ok(Self {
+            owner: Owner(owner),
+            parent,
+            filters,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +202,26 @@ mod tests {
                 "owner": Uuid::nil(), "filters": null, "extra": 1,
             }))
             .is_err()
+        );
+    }
+
+    #[test]
+    fn nested_filters_keep_the_owner_and_the_parent_through_the_cursor() {
+        let owner = Owner::of(&User(Uuid::from_u128(5)));
+        let scoped = ScopedIn::new(owner, Uuid::from_u128(9), Some("red".to_owned()));
+        let json = serde_json::to_value(&scoped).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "owner": Uuid::from_u128(5), "parent": Uuid::from_u128(9), "filters": "red",
+            })
+        );
+        let back: ScopedIn<Option<String>> = serde_json::from_value(json).unwrap();
+        assert_eq!(back, scoped);
+        assert_ne!(
+            back,
+            ScopedIn::new(owner, Uuid::from_u128(8), Some("red".to_owned())),
+            "another parent is another scope"
         );
     }
 }

@@ -35,6 +35,7 @@ async fn products_meet_the_owned_resource_contract() {
 - `router` builds the module's real router with the authentication the kit passes (anonymous, unlinked, each of the two users). The closures share one fake repository, so what one user creates is what the other must not reach.
 - The operations are found in the router's OpenAPI: the collection (`GET` list, `POST` create) and the item below it (`GET`, `PATCH`/`PUT`, `DELETE`). The tools are the operations' namesakes (`create_product`), and the update tool's input field (`changes`) is read from its schema. A new operation or tool is checked without changing the test.
 - `create` and `update` are valid bodies; the kit adds `id`, `user_id`, `owner_id` and `owner` to them to check they are rejected.
+- A nested collection gives its path with the parent's parameter and a parent of each user, already in the fake repository: `OwnedResource::new("/products/{product_id}/variants", …).parent(OWNER_PRODUCT, OTHER_PRODUCT)`. The kit also checks that the other user gets `404` listing or creating under the owner's parent, that a missing parent is `404`, that the parent's id is rejected in a body, and that the owner's cursor is rejected under another parent. Its items are at the last segment (`/variants/{id}`).
 - `check` panics with the failing check (`GET /products/… by the other user: left 200, right 404`) and returns what it checked, so the test can assert that nothing was left out.
 
 The table of checks is in the rustdoc of `OwnedResource`. For modules that are not owned resources, `wx_api::auth::testing::assert_user_required(router)` runs only the authentication part: every operation that requires a user answers `401` anonymous and `403` unlinked.
@@ -45,6 +46,6 @@ The kit checks ownership and authorization, which are the same for every resourc
 
 - validation and normalization of its input (lengths, trimming, blank values in `PATCH`);
 - its filters and orders, and their continuation (`?sort=name&name=al`);
-- business errors (`409`), rules beyond ownership (a nested listing's parent) and their order with respect to the repository;
+- business errors (`409`, a parent `in_use`), rules beyond ownership and their order with respect to the repository;
 - tool annotations it chose (`mcp(additive)`, `mcp(idempotent)`) and validation errors under the input's name (`changes.name`);
 - the real SQL against PostgreSQL, including owner isolation in every query.

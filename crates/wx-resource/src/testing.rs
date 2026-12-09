@@ -23,6 +23,7 @@ use wx_api::{
         testing::{McpTestClient, READ_ONLY_TOKEN, json_body, request},
     },
     utoipa_axum::router::OpenApiRouter,
+    uuid::Uuid,
 };
 
 /// Fields that would name an owner or choose an id; an owned resource's input rejects them.
@@ -57,19 +58,32 @@ type ToolsFactory<U> = Box<dyn Fn() -> Tools<U>>;
 /// | Isolation | the other user gets `404` from get, update and delete, and does not see the item in the listing | the same through the tools (`not_found`) |
 /// | Cursor | a cursor of the owner's listing is rejected for the other user (`400`) | — |
 /// | Lifecycle | the owner reads what was created, updates it, deletes it, and a second delete is `404` | the same through the tools |
+/// | Parent ([`parent`](Self::parent)) | the other user gets `404` listing or creating under the owner's parent, and so does the owner under a missing one; the parent's id in a body: `422`; the owner's cursor is rejected under the other user's parent (`400`) | listing or creating under the owner's parent: `not_found` for the other user |
 ///
 /// The routes are the collection (`/products`: list with `GET`, create with `POST`) and the
 /// item below it (`/products/{id}`: `GET`, `PATCH` or `PUT`, `DELETE`); a check runs when its
 /// operation exists. The tools are the operations' namesakes (`create_product`), found by the
 /// operation id. Both users and the routers share the repository the closures capture.
+///
+/// A collection nested in a parent (`resource!`'s `parent`) names the parent's parameter in its
+/// path, `"/products/{product_id}/variants"`, and gives each user's parent with
+/// [`parent`](Self::parent); its items are at the last segment, `/variants/{id}`.
 pub struct OwnedResource<U: AuthenticatedUser> {
     collection: String,
+    parent: Option<Parent>,
     owner: U,
     other: U,
     router: RouterFactory<U>,
     tools: Option<ToolsFactory<U>>,
     create: Option<Value>,
     update: Option<Value>,
+}
+
+/// The parent of a nested collection: the parameter in its path and each user's parent.
+struct Parent {
+    parameter: String,
+    owner: Uuid,
+    other: Uuid,
 }
 
 /// One operation of the resource, from the OpenAPI.
@@ -103,6 +117,7 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
         assert_ne!(owner.id(), other.id(), "the two users must be different");
         Self {
             collection: collection.trim_end_matches('/').to_owned(),
+            parent: None,
             owner,
             other,
             router: Box::new(router),
@@ -110,6 +125,62 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
             create: None,
             update: None,
         }
+    }
+
+    /// The parents of a nested collection: one of `owner`'s and one of `other`'s, already in
+    /// the repository. The collection's path names the parameter:
+    /// `"/products/{product_id}/variants"`.
+    pub fn parent(mut self, owner: Uuid, other: Uuid) -> Self {
+        assert_ne!(owner, other, "each user has their own parent");
+        let parameter = self
+            .collection
+            .split_once('{')
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .map(|(parameter, _)| parameter.to_owned())
+            .unwrap_or_else(|| {
+                panic!(
+                    "a nested collection names the parent in its path: \
+                     `\"/products/{{product_id}}/variants\"`, not `{}`",
+                    self.collection
+                )
+            });
+        self.parent = Some(Parent {
+            parameter,
+            owner,
+            other,
+        });
+        self
+    }
+
+    /// The collection under `parent`, or the collection itself when it has no parent.
+    fn collection_in(&self, parent: impl Fn(&Parent) -> Uuid) -> String {
+        match &self.parent {
+            Some(found) => self.collection.replace(
+                &format!("{{{}}}", found.parameter),
+                &parent(found).to_string(),
+            ),
+            None => self.collection.clone(),
+        }
+    }
+
+    /// Where the items are: below the collection, or below its last segment when it is nested.
+    fn items(&self) -> String {
+        match &self.parent {
+            Some(_) => {
+                let last = self.collection.rsplit('/').next().unwrap_or_default();
+                format!("/{last}")
+            }
+            None => self.collection.clone(),
+        }
+    }
+
+    /// The fields a body must not have: the owner, the id and, when nested, the parent.
+    fn forged_fields(&self) -> Vec<&str> {
+        let mut fields = FORGED_FIELDS.to_vec();
+        if let Some(parent) = &self.parent {
+            fields.push(&parent.parameter);
+        }
+        fields
     }
 
     /// The module's tools, to check them too.
@@ -138,6 +209,12 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
     /// failing check.
     pub async fn check(self) -> Vec<String> {
         let mut checked = Vec::new();
+        if self.parent.is_none() && self.collection.contains('{') {
+            panic!(
+                "`{}` names a parent: give each user's with `.parent(owner, other)`",
+                self.collection
+            );
+        }
         for operation in testing::assert_user_required(|auth| (self.router)(auth)).await {
             checked.push(format!("REST {operation}: 401 anonymous, 403 unlinked"));
         }
@@ -188,7 +265,7 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
         let (_, openapi) = (self.router)(testing::anonymous()).split_for_parts();
         let document = serde_json::to_value(openapi).expect("OpenAPI serializes");
         let mut operations = Operations::default();
-        let item_prefix = format!("{}/{{", self.collection);
+        let item_prefix = format!("{}/{{", self.items());
         for (path, item) in document["paths"].as_object().into_iter().flatten() {
             let is_collection = *path == self.collection;
             let parameter = path
@@ -237,9 +314,11 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
         let label = |operation: &Operation, what: &str| {
             format!("REST {} {}: {what}", operation.method, operation.path)
         };
-        let collection = &self.collection;
+        let collection = &self.collection_in(|parent| parent.owner);
+        // The other user's own collection: the same one when there is no parent.
+        let others = &self.collection_in(|parent| parent.other);
 
-        for field in FORGED_FIELDS {
+        for field in self.forged_fields() {
             let forged = with_field(body, field, json!(self.other.id()));
             let (status, _) = send(&http.owner, "POST", collection, Some(forged)).await;
             assert_eq!(
@@ -249,6 +328,25 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
             );
         }
         checked.push(label(create, "rejects id and owner fields (422)"));
+        if self.parent.is_some() {
+            let (status, _) = send(&http.other, "POST", collection, Some(body.clone())).await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "POST {collection} by the other user, under the owner's parent"
+            );
+            let missing = self.collection_in(|_| Uuid::max());
+            let (status, _) = send(&http.owner, "POST", &missing, Some(body.clone())).await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "POST {missing}, under a missing parent"
+            );
+            checked.push(label(
+                create,
+                "404 under another user's parent or a missing one",
+            ));
+        }
 
         let (status, created) = send(&http.owner, "POST", collection, Some(body.clone())).await;
         assert!(
@@ -259,7 +357,7 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
             .as_str()
             .unwrap_or_else(|| panic!("POST {collection} returned no `id`: {created}"))
             .to_owned();
-        let item = format!("{collection}/{id}");
+        let item = format!("{}/{id}", self.items());
 
         if let Some(get) = &operations.get {
             let (status, found) = send(&http.owner, "GET", &item, None).await;
@@ -285,12 +383,31 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
                 contains(&page, &id),
                 "GET {collection} by the owner lists the item"
             );
-            let (status, page) = send(&http.other, "GET", collection, None).await;
-            assert_eq!(status, StatusCode::OK, "GET {collection} by the other user");
+            let (status, page) = send(&http.other, "GET", others, None).await;
+            assert_eq!(status, StatusCode::OK, "GET {others} by the other user");
             assert!(
                 !contains(&page, &id),
-                "GET {collection} by the other user hides the item"
+                "GET {others} by the other user hides the item"
             );
+            if self.parent.is_some() {
+                let (status, _) = send(&http.other, "GET", collection, None).await;
+                assert_eq!(
+                    status,
+                    StatusCode::NOT_FOUND,
+                    "GET {collection} by the other user, under the owner's parent"
+                );
+                let missing = self.collection_in(|_| Uuid::max());
+                let (status, _) = send(&http.owner, "GET", &missing, None).await;
+                assert_eq!(
+                    status,
+                    StatusCode::NOT_FOUND,
+                    "GET {missing}, under a missing parent"
+                );
+                checked.push(label(
+                    list,
+                    "404 under another user's parent or a missing one",
+                ));
+            }
             for field in ["owner_id", "user_id"] {
                 let uri = format!("{collection}?{field}={}", self.other.id());
                 let (status, _) = send(&http.owner, "GET", &uri, None).await;
@@ -314,6 +431,7 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
                 StatusCode::OK,
                 "the owner continues with the cursor"
             );
+            let uri = format!("{others}?limit=1&after={cursor}");
             let (status, _) = send(&http.other, "GET", &uri, None).await;
             assert_eq!(
                 status,
@@ -334,7 +452,7 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
                 StatusCode::NOT_FOUND,
                 "{method} {item} by the other user"
             );
-            for field in FORGED_FIELDS {
+            for field in self.forged_fields() {
                 let forged = with_field(changes, field, json!(self.other.id()));
                 let (status, _) = send(&http.owner, method, &item, Some(forged)).await;
                 assert_eq!(
@@ -432,18 +550,56 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
                 .filter(|id| tools.iter().any(|tool| tool["name"] == id.as_str()))
         };
         let parameter = operations.parameter.clone().unwrap_or_else(|| "id".into());
+        // A nested collection's tools take the parent's id next to their input:
+        // `{"product_id": …, "variant": {…}}`.
+        let in_parent = |name: &str, parent: Uuid, input: Value| match &self.parent {
+            Some(found) => {
+                let mut arguments = Map::new();
+                arguments.insert(found.parameter.clone(), json!(parent));
+                arguments.insert(input_name(&tools, name, &found.parameter), input);
+                Value::Object(arguments)
+            }
+            None => input,
+        };
+        let owner_parent = self
+            .parent
+            .as_ref()
+            .map_or(Uuid::nil(), |parent| parent.owner);
+        let other_parent = self
+            .parent
+            .as_ref()
+            .map_or(Uuid::nil(), |parent| parent.other);
 
         let created = if let Some(name) = tool(&operations.create) {
-            for field in FORGED_FIELDS {
+            for field in self.forged_fields() {
                 let forged = with_field(create_body, field, json!(self.other.id()));
-                let output = mcp.owner.call_tool(&name, forged).await;
+                let output = mcp
+                    .owner
+                    .call_tool(&name, in_parent(&name, owner_parent, forged))
+                    .await;
                 assert_eq!(
                     output.content["code"], "invalid_arguments",
                     "`{name}` with `{field}` must be rejected: {}",
                     output.content
                 );
             }
-            let output = mcp.owner.call_tool(&name, create_body.clone()).await;
+            if self.parent.is_some() {
+                let output = mcp
+                    .other
+                    .call_tool(&name, in_parent(&name, owner_parent, create_body.clone()))
+                    .await;
+                assert_eq!(
+                    output.content["code"], "not_found",
+                    "`{name}` by the other user, under the owner's parent"
+                );
+                checked.push(format!(
+                    "MCP {name}: other user gets not_found under the owner's parent"
+                ));
+            }
+            let output = mcp
+                .owner
+                .call_tool(&name, in_parent(&name, owner_parent, create_body.clone()))
+                .await;
             assert!(
                 !output.is_error,
                 "`{name}` with the `.create(...)` body: {}",
@@ -454,9 +610,10 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
         } else {
             // Created through REST: the tools share the repository.
             let http = self.client(&self.owner);
+            let collection = self.collection_in(|parent| parent.owner);
             let (status, created) =
-                send(&http, "POST", &self.collection, Some(create_body.clone())).await;
-            assert!(status.is_success(), "POST {}: {status}", self.collection);
+                send(&http, "POST", &collection, Some(create_body.clone())).await;
+            assert!(status.is_success(), "POST {collection}: {status}");
             created
         };
         let id = created["id"].clone();
@@ -483,20 +640,42 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
         }
 
         if let Some(name) = tool(&operations.list) {
-            let output = mcp.owner.call_tool(&name, json!({})).await;
+            let output = mcp
+                .owner
+                .call_tool(&name, in_parent(&name, owner_parent, json!({})))
+                .await;
             assert!(
                 contains(&output.content, id.as_str().unwrap_or_default()),
                 "`{name}` by the owner"
             );
-            let output = mcp.other.call_tool(&name, json!({})).await;
+            let output = mcp
+                .other
+                .call_tool(&name, in_parent(&name, other_parent, json!({})))
+                .await;
             assert!(
                 !contains(&output.content, id.as_str().unwrap_or_default()),
                 "`{name}` by the other user"
             );
+            if self.parent.is_some() {
+                let output = mcp
+                    .other
+                    .call_tool(&name, in_parent(&name, owner_parent, json!({})))
+                    .await;
+                assert_eq!(
+                    output.content["code"], "not_found",
+                    "`{name}` by the other user, under the owner's parent"
+                );
+                checked.push(format!(
+                    "MCP {name}: other user gets not_found under the owner's parent"
+                ));
+            }
             for field in ["owner_id", "user_id"] {
                 let output = mcp
                     .owner
-                    .call_tool(&name, json!({ field: self.other.id() }))
+                    .call_tool(
+                        &name,
+                        in_parent(&name, owner_parent, json!({ field: self.other.id() })),
+                    )
                     .await;
                 assert_eq!(
                     output.content["code"], "invalid_arguments",
@@ -516,7 +695,7 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
                 output.content["code"], "not_found",
                 "`{name}` by the other user"
             );
-            for field in FORGED_FIELDS {
+            for field in self.forged_fields() {
                 let forged = with_field(changes, field, json!(self.other.id()));
                 let output = mcp
                     .owner

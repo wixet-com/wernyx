@@ -11,8 +11,10 @@ Resource conventions on top of [`wx-api`](../wx-api): one definition for a REST 
 
 | Item | What it does |
 |---|---|
+| `resource!` | A resource owned by the user declared once: the CRUD operations it lists are generated and composed with its custom ones into one router and one set of MCP tools. Guide: `docs/resources.md` |
 | `#[wx_resource::operation]` | An async function exposed as a REST handler and as an MCP tool, declared once. Guide: `docs/operations.md` |
-| `crud::Crud`, `Owner`, `Scoped` | The use cases of a resource owned by the user over one repository trait per operation, with the owner bound into SQL and cursors. Guide: `docs/crud.md` |
+| `singular::Singular` | The use cases of a resource with one item per user (a profile), keyed by the owner alone; `resource!` declares it `singular`. Guide: `docs/resources.md` |
+| `crud::Crud`, `Owner`, `Scoped`, `ScopedIn` | The use cases of a resource owned by the user over one repository trait per operation, with the owner (and, nested in a parent, the parent) bound into SQL and cursors. Guide: `docs/crud.md` |
 | `testing::OwnedResource` (`test-util`) | One test that checks an owned resource's ownership and authorization over all its operations and tools. Guide: `docs/testing.md` |
 
 The keyset specification of listings and the router state went into `wx-api` instead (`wx_api::keyset!` and `#[derive(wx_api::FromRef)]`, its decisions 0012 and 0013): hand-written modules need them too.

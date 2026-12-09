@@ -62,7 +62,7 @@ Name the input for the agent (`changes`, `filters`): it is a field of the tool's
 
 ## Composing the module
 
-The module's router and tools take the generated items:
+In a module declared with [`resource!`](crate::resource), list the operation in its `custom` field: it joins the generated operations in `Name::router` and `Name::tools` (`resources.md`). Otherwise, the module's router and tools take the generated items:
 
 ```rust,ignore
 // products/router.rs

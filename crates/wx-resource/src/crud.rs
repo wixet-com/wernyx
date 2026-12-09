@@ -5,12 +5,12 @@ use std::{fmt, future::Future};
 use serde::{Serialize, de::DeserializeOwned};
 use wx_api::{
     anyhow,
-    application::ApplicationError,
+    application::{ApplicationError, ConflictCode},
     pagination::{CursorPage, CursorSigner, PageQuery, PageRequest, PaginationSpec},
     uuid::Uuid,
 };
 
-use crate::{Owner, Scoped};
+use crate::{Owner, Scoped, ScopedIn};
 
 /// A resource owned by users: the repository's type of item.
 ///
@@ -63,9 +63,69 @@ pub trait Update: Resource {
 /// Deletes one of `owner`'s items.
 pub trait Delete: Resource {
     /// Whether an item was deleted: `false` when it does not exist or belongs to another
-    /// owner.
+    /// owner. When other items still reference it (a parent with children, an `ON DELETE
+    /// RESTRICT` foreign key), the error is [`InUse`]: `Err(InUse.into())`.
     fn delete(&self, owner: Owner, id: Uuid) -> impl Future<Output = anyhow::Result<bool>> + Send;
 }
+
+/// The item cannot be deleted because other items reference it. HTTP: `409 in_use`.
+///
+/// The repository returns it as its error when the delete breaks a reference
+/// (`Err(error) if wx_api::database::is_referenced(&error) => Err(InUse.into())`), and
+/// [`Crud::delete`] answers it as the conflict; `resource!`'s `delete(in_use)` documents it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InUse;
+
+impl ConflictCode for InUse {
+    const CODE: &'static str = "in_use";
+    const MESSAGE: &'static str = "Other items depend on it; delete them first";
+}
+
+impl fmt::Display for InUse {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(Self::MESSAGE)
+    }
+}
+
+impl std::error::Error for InUse {}
+
+/// Creates an item of `owner` under one of their parents (`POST /products/{product_id}/variants`).
+pub trait CreateIn: Resource {
+    /// The validated data of a new item.
+    type New: Send + Sync;
+
+    /// `None` when the parent does not exist or belongs to another owner; nothing is created
+    /// then. Atomic in the SQL (`INSERT … SELECT … WHERE EXISTS (the owner's parent)`), and the
+    /// item's owner is the parent's (a composite foreign key `(parent_id, user_id)`).
+    fn create_in(
+        &self,
+        owner: Owner,
+        parent: Uuid,
+        new: &Self::New,
+    ) -> impl Future<Output = anyhow::Result<Option<Self::Item>>> + Send;
+}
+
+/// Lists a page of `owner`'s items under one of their parents.
+pub trait ListIn: Resource {
+    /// The listing's keyset specification; its filters are [`ScopedIn`] to the owner and the
+    /// parent, so the cursor is bound to both.
+    type Pagination: PaginationSpec<Row = Self::Item, Filters = ScopedIn<Self::Filters>>
+        + Send
+        + Sync;
+    /// The client's filters, without the owner or the parent.
+    type Filters: fmt::Debug + Clone + PartialEq + Serialize + DeserializeOwned + Send + Sync;
+
+    /// Up to `query.fetch_limit()` items of `query.filters.parent()`, after `query.after` in
+    /// the query's order, or `None` when the parent does not exist or belongs to another
+    /// owner (`query.filters.owner()`).
+    fn list_in(
+        &self,
+        query: &PageQuery<Self::Pagination>,
+    ) -> impl Future<Output = anyhow::Result<Option<Vec<Self::Item>>>> + Send;
+}
+
+/// The sort field of a nested listing.
+pub type SortInOf<R> = <<R as ListIn>::Pagination as PaginationSpec>::Sort;
 
 /// Lists a page of `owner`'s items.
 pub trait List: Resource {
@@ -142,13 +202,54 @@ impl<R: Update> Crud<R> {
 
 impl<R: Delete> Crud<R> {
     /// `NotFound` when the item does not exist or belongs to another owner, also when it was
-    /// already deleted.
+    /// already deleted; [`InUse`] (`409 in_use`) when other items reference it.
     pub async fn delete(&self, owner: Owner, id: Uuid) -> Result<(), ApplicationError> {
-        if self.repository.delete(owner, id).await? {
-            Ok(())
-        } else {
-            Err(ApplicationError::NotFound)
+        match self.repository.delete(owner, id).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ApplicationError::NotFound),
+            Err(error) if error.is::<InUse>() => Err(InUse.into()),
+            Err(error) => Err(error.into()),
         }
+    }
+}
+
+impl<R: CreateIn> Crud<R> {
+    /// `NotFound` when the parent does not exist or belongs to another owner.
+    pub async fn create_in(
+        &self,
+        owner: Owner,
+        parent: Uuid,
+        new: R::New,
+    ) -> Result<R::Item, ApplicationError> {
+        self.repository
+            .create_in(owner, parent, &new)
+            .await?
+            .ok_or(ApplicationError::NotFound)
+    }
+}
+
+impl<R: ListIn> Crud<R> {
+    /// One page of the owner's items under `parent`, or `NotFound` when the parent does not
+    /// exist or belongs to another owner. The cursor is checked against the owner, the parent
+    /// and the filters.
+    pub async fn list_in(
+        &self,
+        owner: Owner,
+        parent: Uuid,
+        page: PageRequest<SortInOf<R>>,
+        filters: R::Filters,
+    ) -> Result<CursorPage<R::Item>, ApplicationError> {
+        let query = PageQuery::<R::Pagination>::new(
+            page,
+            ScopedIn::new(owner, parent, filters),
+            &self.signer,
+        )?;
+        let rows = self
+            .repository
+            .list_in(&query)
+            .await?
+            .ok_or(ApplicationError::NotFound)?;
+        Ok(query.into_page(rows, &self.signer)?)
     }
 }
 

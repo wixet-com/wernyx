@@ -1,6 +1,6 @@
 # CRUD
 
-`wx_resource::crud` gives a resource owned by the user its use cases: create, get, update, delete and list one's own items, each scoped by the owner, with `NotFound` for what is missing or belongs to someone else and listings whose cursor is bound to the owner. The repository implements one trait per operation with Cornucopia (or any SQL); the operations call `Crud<R>` and nothing else is written for them. Read `operations.md` first: these are the use cases that `#[wx_resource::operation]` functions call.
+`wx_resource::crud` gives a resource owned by the user its use cases: create, get, update, delete and list one's own items, each scoped by the owner, with `NotFound` for what is missing or belongs to someone else and listings whose cursor is bound to the owner. The repository implements one trait per operation with Cornucopia (or any SQL); the operations call `Crud<R>` and nothing else is written for them. Read `operations.md` first: these are the use cases that `#[wx_resource::operation]` functions call. A module whose operations are only `Crud` calls does not write them: [`resource!`](crate::resource) generates them (`resources.md`).
 
 ## The owner
 
@@ -160,5 +160,6 @@ router.with_state(ProductsState { use_cases: UseCases::new(crud.clone()), crud, 
 ## When it does not fit
 
 - A resource that is not owned by a user (global catalogues, the users themselves): write its use cases by hand, as before.
-- Ownership through a parent (a product's comments) or shared ownership (teams): not covered yet; write the use cases by hand and keep the scope in SQL.
+- Items under one of the user's items (a product's variants): [`CreateIn`](crate::crud::CreateIn) and [`ListIn`](crate::crud::ListIn), declared with `resource!`'s `parent` (`resources.md`). The child keeps its own owner column.
+- Shared ownership (teams): not covered yet; write the use cases by hand and keep the scope in SQL.
 - An operation that must be atomic with another module: a hand-written use case with `wx_api::database` transactions.

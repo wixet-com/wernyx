@@ -21,6 +21,7 @@ pub(crate) fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream
         .filter(|attr| attr.path().is_ident("doc"))
         .collect();
     let mut expanded = function.to_token_stream();
+    expanded.extend(registration(&function, &signature, &spec));
     if let Some(http) = &spec.http {
         expanded.extend(http.handler(&function, &signature, &inputs, &docs)?);
     }
@@ -257,6 +258,8 @@ struct Http {
     status: Option<LitInt>,
     /// Application errors the operation documents: status and description.
     errors: Vec<(u16, LitStr)>,
+    /// The `ConflictCode` type, or a tuple of them, of the operation's `409`s.
+    conflicts: Option<Type>,
 }
 
 /// Where the HTTP handler reads the operation's input from, besides the path.
@@ -272,6 +275,7 @@ impl Http {
         let mut response = None;
         let mut status = None;
         let mut errors = Vec::new();
+        let mut conflicts = None;
         meta.parse_nested_meta(|item| {
             let key = item
                 .path
@@ -294,7 +298,20 @@ impl Http {
                 "status" => status = Some(item.value()?.parse()?),
                 "forbidden" => errors.push((403, item.value()?.parse()?)),
                 "not_found" => errors.push((404, item.value()?.parse()?)),
-                "conflict" => errors.push((409, item.value()?.parse()?)),
+                "conflict" => {
+                    let value = item.value()?;
+                    if value.peek(LitStr) {
+                        return Err(value.error(
+                            "a conflict is a `ConflictCode` type, which gives its code and \
+                             message: `conflict = SkuTaken` or `conflict = (SkuTaken, InUse)`",
+                        ));
+                    }
+                    if conflicts.replace(value.parse::<Type>()?).is_some() {
+                        return Err(item.error(
+                            "declare the conflicts once, as a tuple: `conflict = (SkuTaken, InUse)`",
+                        ));
+                    }
+                }
                 _ => {
                     return Err(item.error(
                         "expected the method and path (`get = \"/items\"`, `post`, `put`, \
@@ -315,6 +332,7 @@ impl Http {
             response,
             status,
             errors,
+            conflicts,
         })
     }
 
@@ -408,6 +426,9 @@ impl Http {
             responses.push(quote!(
                 (status = #status, description = #description, body = ::wx_api::http::ApiErrorResponse)
             ));
+        }
+        if let Some(conflicts) = &self.conflicts {
+            responses.push(quote!(::wx_api::http::Conflicts<#conflicts>));
         }
         let tag = self.tag.as_ref().map(|tag| quote!(, tag = #tag));
         let vis = &function.vis;
@@ -694,6 +715,86 @@ impl Mcp {
     }
 }
 
+/// `__routes` and `__tools`: the operation added to a router and to a set of tools, with the same
+/// signature whether it is exposed through REST, MCP or both, so `resource!` composes the
+/// operations it does not generate without knowing how they are exposed. The state is any `S`
+/// that provides the operation's state (and the `AuthService` for REST) through `FromRef`.
+fn registration(function: &ItemFn, operation: &Operation, spec: &Spec) -> TokenStream {
+    let Operation { state, user, .. } = operation;
+    let vis = &function.vis;
+    let turbofish = turbofish(&function.sig.generics);
+    let mut generics = function.sig.generics.clone();
+    generics.params.push(syn::parse_quote!(__S));
+    let (generics, _, _) = generics.split_for_impl();
+    let predicates = function
+        .sig
+        .generics
+        .where_clause
+        .as_ref()
+        .map(|clause| {
+            let predicates = clause.predicates.iter();
+            quote!(#(#predicates,)*)
+        })
+        .unwrap_or_default();
+    let routes = if spec.http.is_some() {
+        quote! {
+            #[doc(hidden)]
+            #vis fn __routes #generics (
+                router: ::wx_api::utoipa_axum::router::OpenApiRouter<__S>,
+            ) -> ::wx_api::utoipa_axum::router::OpenApiRouter<__S>
+            where
+                #predicates
+                __S: ::core::clone::Clone + ::core::marker::Send + ::core::marker::Sync + 'static,
+                #state: ::wx_api::axum::extract::FromRef<__S>,
+                ::wx_api::auth::AuthService<#user>: ::wx_api::axum::extract::FromRef<__S>,
+            {
+                router.routes(::wx_api::routes!(handler #turbofish))
+            }
+        }
+    } else {
+        quote! {
+            #[doc(hidden)]
+            #vis fn __routes #generics (
+                router: ::wx_api::utoipa_axum::router::OpenApiRouter<__S>,
+            ) -> ::wx_api::utoipa_axum::router::OpenApiRouter<__S>
+            where
+                #predicates
+            {
+                router
+            }
+        }
+    };
+    let tools = if spec.mcp.is_some() {
+        quote! {
+            #[doc(hidden)]
+            #vis fn __tools #generics (
+                tools: ::wx_api::mcp::Tools<#user>,
+                state: &__S,
+            ) -> ::wx_api::mcp::Tools<#user>
+            where
+                #predicates
+                #state: ::wx_api::axum::extract::FromRef<__S>,
+            {
+                tools.tool(tool #turbofish(::wx_api::axum::extract::FromRef::from_ref(state)))
+            }
+        }
+    } else {
+        quote! {
+            #[doc(hidden)]
+            #vis fn __tools #generics (
+                tools: ::wx_api::mcp::Tools<#user>,
+                _state: &__S,
+            ) -> ::wx_api::mcp::Tools<#user>
+            where
+                #predicates
+            {
+                tools
+            }
+        }
+    };
+    quote!(#routes #tools)
+}
+
 /// `T` in `Wrapper<T, ...>`, if the type is a path ending in `wrapper`.
 fn generic_argument<'a>(ty: &'a Type, wrapper: &str) -> Option<&'a Type> {
     let Type::Path(path) = ty else {
@@ -821,6 +922,22 @@ mod tests {
                  , description = \"Item not found\" , body = :: wx_api :: http :: ApiErrorResponse))"
             ),
             "{delete}"
+        );
+        let conflicting = expanded(
+            quote!(http(delete = "/items/{id}", conflict = (InUse, Locked))),
+            quote! {
+                /// Deletes an item.
+                async fn delete_item(state: S, user: Arc<User>, id: Uuid) -> Result<(), ApplicationError> {
+                    Ok(())
+                }
+            },
+        );
+        assert!(
+            conflicting.contains(
+                "(status = 204 , description = \"No content\") , :: wx_api :: http :: \
+                 Conflicts < (InUse , Locked) >)"
+            ),
+            "{conflicting}"
         );
         assert!(
             delete.contains(
@@ -1033,6 +1150,16 @@ mod tests {
                 quote!(http(tag = "X")),
                 documented.clone(),
                 "declare the method and path",
+            ),
+            (
+                quote!(http(post = "/a", conflict = "Taken")),
+                documented.clone(),
+                "a conflict is a `ConflictCode` type",
+            ),
+            (
+                quote!(http(post = "/a", conflict = A, conflict = B)),
+                documented.clone(),
+                "declare the conflicts once, as a tuple",
             ),
             (
                 quote!(http(get = "/a", post = "/b")),

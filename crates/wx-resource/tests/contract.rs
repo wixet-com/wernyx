@@ -1,175 +1,21 @@
 //! `testing::OwnedResource` against a complete notes resource: it passes, and the same resource
 //! with a repository that ignores the owner fails it.
 
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-};
+mod common;
 
-use serde::{Deserialize, Serialize};
+use std::sync::{Arc, atomic::Ordering};
+
+use common::*;
 use serde_json::json;
-use utoipa::{IntoParams, ToSchema};
-use validator::Validate;
 use wx_api::{
-    anyhow,
     application::ApplicationError,
-    auth::{AuthService, AuthenticatedUser},
+    auth::AuthService,
     mcp::Tools,
-    pagination::{CursorPage, CursorSigner, ListQuery, PageQuery},
-    schemars::JsonSchema,
+    pagination::{CursorPage, CursorSigner, ListQuery},
     utoipa_axum::router::OpenApiRouter,
     uuid::Uuid,
 };
-use wx_resource::{
-    Owner, Scoped,
-    crud::{Create, Crud, Delete, Get, List, Resource, Update},
-    testing::OwnedResource,
-};
-
-#[derive(Clone)]
-pub struct User(Uuid);
-
-impl AuthenticatedUser for User {
-    fn id(&self) -> Uuid {
-        self.0
-    }
-    fn email(&self) -> &str {
-        ""
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, ToSchema, JsonSchema)]
-pub struct Note {
-    id: Uuid,
-    owner_id: Uuid,
-    text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct NoteFilters {}
-
-wx_api::keyset! {
-    pub NotePagination {
-        row: Note,
-        resource: "notes",
-        filters: Scoped<NoteFilters>,
-        id: Uuid,
-    }
-}
-
-/// The repository; with `leaky`, `get` ignores the owner (the bug the contract must catch).
-#[derive(Clone, Default)]
-pub struct Notes {
-    notes: Arc<Mutex<Vec<Note>>>,
-    leaky: Arc<AtomicBool>,
-}
-
-impl Resource for Notes {
-    type Item = Note;
-}
-
-impl Create for Notes {
-    type New = String;
-    async fn create(&self, owner: Owner, text: &String) -> anyhow::Result<Note> {
-        let mut notes = self.notes.lock().unwrap();
-        let note = Note {
-            id: Uuid::from_u128(notes.len() as u128 + 100),
-            owner_id: owner.id(),
-            text: text.clone(),
-        };
-        notes.push(note.clone());
-        Ok(note)
-    }
-}
-
-impl Get for Notes {
-    async fn get(&self, owner: Owner, id: Uuid) -> anyhow::Result<Option<Note>> {
-        let leaky = self.leaky.load(Ordering::Relaxed);
-        Ok(self
-            .notes
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|note| note.id == id && (leaky || note.owner_id == owner.id()))
-            .cloned())
-    }
-}
-
-impl Update for Notes {
-    type Changes = Option<String>;
-    async fn update(
-        &self,
-        owner: Owner,
-        id: Uuid,
-        text: &Option<String>,
-    ) -> anyhow::Result<Option<Note>> {
-        let mut notes = self.notes.lock().unwrap();
-        let Some(note) = notes
-            .iter_mut()
-            .find(|note| note.id == id && note.owner_id == owner.id())
-        else {
-            return Ok(None);
-        };
-        if let Some(text) = text {
-            note.text.clone_from(text);
-        }
-        Ok(Some(note.clone()))
-    }
-}
-
-impl Delete for Notes {
-    async fn delete(&self, owner: Owner, id: Uuid) -> anyhow::Result<bool> {
-        let mut notes = self.notes.lock().unwrap();
-        let before = notes.len();
-        notes.retain(|note| !(note.id == id && note.owner_id == owner.id()));
-        Ok(notes.len() < before)
-    }
-}
-
-impl List for Notes {
-    type Pagination = NotePagination;
-    type Filters = NoteFilters;
-    async fn list(&self, query: &PageQuery<NotePagination>) -> anyhow::Result<Vec<Note>> {
-        let owner = query.filters.owner().id();
-        let after = query.after.as_ref().map(|NotePosition::Id { id }| *id);
-        let mut notes: Vec<Note> = self
-            .notes
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|note| note.owner_id == owner)
-            .cloned()
-            .collect();
-        notes.sort_by_key(|note| std::cmp::Reverse(note.id));
-        Ok(notes
-            .into_iter()
-            .filter(|note| after.is_none_or(|after| note.id < after))
-            .take(query.fetch_limit() as usize)
-            .collect())
-    }
-}
-
-#[wx_api::dto]
-#[derive(Debug, Deserialize, ToSchema, JsonSchema, Validate)]
-#[serde(deny_unknown_fields)]
-pub struct NewNote {
-    #[validate(length(min = 1, max = 100))]
-    text: String,
-}
-
-#[wx_api::dto]
-#[derive(Debug, Deserialize, ToSchema, JsonSchema, Validate)]
-#[serde(deny_unknown_fields)]
-pub struct NoteChanges {
-    #[validate(length(min = 1, max = 100))]
-    text: Option<String>,
-}
-
-#[wx_api::dto]
-#[derive(Debug, Deserialize, IntoParams, JsonSchema, Validate)]
-#[into_params(parameter_in = Query)]
-#[serde(deny_unknown_fields)]
-pub struct ListNotesFilters {}
+use wx_resource::{Owner, crud::Crud, testing::OwnedResource};
 
 mod create_note {
     use super::*;

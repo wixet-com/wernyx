@@ -53,3 +53,15 @@ wx-api = { path = "../wx-api", default-features = false, features = ["mcp", "tes
 [[test]]
 name = "contract"
 required-features = ["test-util"]
+
+[[test]]
+name = "resource"
+required-features = ["test-util"]
+
+[[test]]
+name = "singular"
+required-features = ["test-util"]
+
+[[test]]
+name = "nested"
+required-features = ["test-util"]

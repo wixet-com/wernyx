@@ -6,6 +6,7 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 
 mod operation;
+mod resource;
 
 /// See `wx_resource::operation`.
 #[proc_macro_attribute]
@@ -19,5 +20,14 @@ pub fn operation(args: TokenStream, item: TokenStream) -> TokenStream {
             let error = error.into_compile_error();
             quote!(#error #item).into()
         }
+    }
+}
+
+/// See `wx_resource::resource`.
+#[proc_macro]
+pub fn resource(input: TokenStream) -> TokenStream {
+    match resource::expand(input.into()) {
+        Ok(expanded) => expanded.into(),
+        Err(error) => error.into_compile_error().into(),
     }
 }
