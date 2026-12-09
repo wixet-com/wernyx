@@ -2373,6 +2373,7 @@ dependencies = [
  "base64",
  "deadpool-postgres",
  "hmac",
+ "mime",
  "opentelemetry",
  "opentelemetry_sdk",
  "pastey",

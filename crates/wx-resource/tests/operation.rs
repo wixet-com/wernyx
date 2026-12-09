@@ -582,3 +582,118 @@ async fn write_tools_need_the_write_scope() {
         .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
+
+mod rename_list_item {
+    use super::*;
+
+    #[derive(Serialize, ToSchema, JsonSchema)]
+    pub struct Renamed {
+        pub list_id: uuid::Uuid,
+        pub id: uuid::Uuid,
+        pub name: String,
+    }
+
+    /// Renames an item of one of the user's lists.
+    ///
+    /// The relation between the list and the item is the function's to check; this one only
+    /// returns what it received.
+    #[wx_resource::operation(
+        http(patch = "/lists/{list_id}/items/{id}", tag = "Items"),
+        mcp(idempotent)
+    )]
+    pub async fn rename_list_item(
+        _: UseCases,
+        _user: Arc<User>,
+        id: uuid::Uuid,
+        changes: super::rename_item::Rename,
+        list_id: uuid::Uuid,
+    ) -> Result<Renamed, ApplicationError> {
+        Ok(Renamed {
+            list_id,
+            id,
+            name: changes.name,
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_route_takes_several_ids_by_name() {
+    let list_id = uuid::Uuid::from_u128(7);
+    let id = uuid::Uuid::from_u128(8);
+    let routes = OpenApiRouter::new()
+        .routes(wx_api::routes!(rename_list_item::handler))
+        .with_state(State {
+            use_cases: UseCases::default(),
+            auth: testing::authenticated(ana()),
+        });
+    let router = Application::from_router(wx_api::service_info!(), routes).into_router();
+
+    // REST: each id reaches the argument named after its segment, whatever their order.
+    let uri = format!("/lists/{list_id}/items/{id}");
+    let (status, renamed) = send(&router, "PATCH", &uri, Some(json!({ "name": "Lamp" }))).await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!(
+        renamed,
+        json!({ "list_id": list_id, "id": id, "name": "Lamp" })
+    );
+    for uri in [
+        format!("/lists/not-a-uuid/items/{id}"),
+        format!("/lists/{list_id}/items/not-a-uuid"),
+    ] {
+        let (status, error) = send(&router, "PATCH", &uri, Some(json!({ "name": "Lamp" }))).await;
+        assert_eq!(
+            (status, error["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("invalid_path")),
+            "{uri}"
+        );
+    }
+    let (_, document) = send(&router, "GET", "/openapi.json", None).await;
+    let parameters = &document["paths"]["/lists/{list_id}/items/{id}"]["patch"]["parameters"];
+    let mut names: Vec<_> = parameters
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|parameter| {
+            assert_eq!(parameter["in"], "path");
+            assert_eq!(parameter["required"], true);
+            parameter["name"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    names.sort();
+    assert_eq!(names, ["id", "list_id"]);
+
+    // MCP: one closed object with both ids and the input under its name.
+    let client = McpTestClient::authenticated(
+        ana(),
+        Tools::new().tool(rename_list_item::tool(UseCases::default())),
+    );
+    let listed = client.list_tools().await;
+    let schema = &listed[0]["inputSchema"];
+    let mut required: Vec<_> = schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap().to_owned())
+        .collect();
+    required.sort();
+    assert_eq!(required, ["changes", "id", "list_id"]);
+    assert_eq!(schema["additionalProperties"], false);
+    let renamed = client
+        .call_tool(
+            "rename_list_item",
+            json!({ "list_id": list_id, "id": id, "changes": { "name": "Lamp" } }),
+        )
+        .await;
+    assert!(!renamed.is_error, "{:?}", renamed.content);
+    assert_eq!(
+        renamed.content,
+        json!({ "list_id": list_id, "id": id, "name": "Lamp" })
+    );
+    let missing = client
+        .call_tool(
+            "rename_list_item",
+            json!({ "id": id, "changes": { "name": "Lamp" } }),
+        )
+        .await;
+    assert_eq!(missing.content["code"], "invalid_arguments");
+}

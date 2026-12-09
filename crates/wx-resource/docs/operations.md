@@ -58,6 +58,28 @@ pub async fn update_product<R: ProductRepository>(
 - REST: `PATCH /products/{id}` with `ProductChanges` as the body; `id` is a path parameter, and a malformed one answers `400 invalid_path`.
 - MCP: the tool's input is `{"id": "…", "changes": {"name": "…"}}`. Without an input it is `{"id": "…"}`. Both levels reject unknown fields, and validation errors name the field as `changes.name`.
 
+A route may have several ids; each one is the argument named after its segment, in any order, and the tool takes them all next to the input:
+
+```rust,ignore
+/// Changes the name or the price of a variant of one of the authenticated user's products.
+#[wx_resource::operation(
+    http(patch = "/products/{product_id}/variants/{id}", tag = "Products", not_found = "Variant not found"),
+    mcp(idempotent),
+)]
+pub async fn update_product_variant<R: VariantRepository>(
+    crud: Crud<R>,
+    user: Arc<AppUser>,
+    product_id: Uuid,
+    id: Uuid,
+    changes: VariantChanges,
+) -> Result<Variant, ApplicationError> {
+    // What `product_id` means for `id` is the function's to decide.
+    todo!()
+}
+```
+
+The tool's input is `{"product_id": "…", "id": "…", "changes": {…}}`, and a malformed id answers `400 invalid_path`. The operation only delivers the ids: checking that they belong together (the variant is the product's, the product the user's) is up to the function and its repository. In a module declared with `resource!`, list it in `custom`.
+
 Name the input for the agent (`changes`, `filters`): it is a field of the tool's input. An operation that only takes the id (`get_product`, `delete_product`) has no input argument. Why it works this way: `docs/decisions/0002-path-parameters-by-name.md`.
 
 ## Composing the module
