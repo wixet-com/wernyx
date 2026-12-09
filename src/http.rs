@@ -4,15 +4,19 @@ use std::collections::BTreeMap;
 
 use axum::{
     Json,
+    body::Bytes,
     extract::{
         FromRequest, FromRequestParts, Query, Request,
-        rejection::{JsonRejection, QueryRejection},
+        rejection::{JsonRejection, MissingJsonContentType, QueryRejection},
     },
     http::StatusCode,
     response::{IntoResponse, Response},
 };
 use axum_valid::{Valid, ValidationRejection};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{
+    Serialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
 use utoipa::ToSchema;
 use validator::{Validate, ValidationErrors, ValidationErrorsKind};
 
@@ -491,7 +495,9 @@ fn data_errors(rejection: &JsonRejection) -> BTreeMap<String, Vec<ValidationIssu
         ("required", "This field is required")
     } else if text.starts_with("unknown field") {
         ("unknown_field", "Unknown field")
-    } else if text.starts_with("invalid type") {
+    } else if text.starts_with("invalid type") || text.starts_with("expected value") {
+        // `expected value`: a JSON value of the wrong kind for an enum, reported by serde_json
+        // as a syntax error (see `ValidatedJson`).
         ("invalid_type", "Invalid type")
     } else if text.starts_with("unknown variant") {
         ("invalid_value", "Not one of the allowed values")
@@ -527,7 +533,11 @@ fn json_path(path: &serde_path_to_error::Path) -> String {
     text
 }
 
-/// Delegates extraction and validation to axum-valid; it only adapts the HTTP errors.
+/// A JSON body deserialized as `T` and validated with its `validator` rules.
+///
+/// It reads the body as axum's `Json` does (`Content-Type`, body limit) and answers with the
+/// common envelope: `415`, `413` and `400 invalid_json` for a body that is not JSON, and
+/// `422 validation_error` by field for JSON whose values do not fit `T` or break its rules.
 pub struct ValidatedJson<T>(pub T);
 
 impl<S, T> FromRequest<S> for ValidatedJson<T>
@@ -538,12 +548,63 @@ where
     type Rejection = ApiError;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
-        match Valid::<Json<T>>::from_request(request, state).await {
-            Ok(Valid(Json(value))) => Ok(Self(value)),
-            Err(ValidationRejection::Valid(errors)) => Err(ApiError::Validation(errors)),
-            Err(ValidationRejection::Inner(rejection)) => Err(ApiError::InvalidJson(rejection)),
+        if !json_content_type(request.headers()) {
+            return Err(ApiError::InvalidJson(
+                MissingJsonContentType::default().into(),
+            ));
         }
+        let bytes = Bytes::from_request(request, state)
+            .await
+            .map_err(|rejection| ApiError::InvalidJson(rejection.into()))?;
+        let value = match Json::<T>::from_bytes(&bytes) {
+            Ok(Json(value)) => value,
+            // serde_json reports a valid value of the wrong kind for an enum (`null`, a number)
+            // as a syntax error. The body is JSON, so it is a value of a field, like any other.
+            Err(rejection @ JsonRejection::JsonSyntaxError(_))
+                if serde_json::from_slice::<IgnoredAny>(&bytes).is_ok() =>
+            {
+                return Err(ApiError::Validation(validation_errors(data_errors(
+                    &rejection,
+                ))));
+            }
+            Err(rejection) => return Err(ApiError::InvalidJson(rejection)),
+        };
+        value.validate().map_err(ApiError::Validation)?;
+        Ok(Self(value))
     }
+}
+
+/// Whether the `Content-Type` is JSON (`application/json`, `application/*+json`), as axum's
+/// `Json` checks it.
+fn json_content_type(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<mime::Mime>().ok())
+        .is_some_and(|mime| {
+            mime.type_() == "application"
+                && (mime.subtype() == "json" || mime.suffix().is_some_and(|name| name == "json"))
+        })
+}
+
+/// The issues of [`data_errors`] as `validator` errors, keyed by their whole path.
+fn validation_errors(fields: BTreeMap<String, Vec<ValidationIssue>>) -> ValidationErrors {
+    ValidationErrors(
+        fields
+            .into_iter()
+            .map(|(path, issues)| {
+                let issues = issues
+                    .into_iter()
+                    .map(|issue| validator::ValidationError {
+                        code: issue.code.into(),
+                        message: Some(issue.message.into()),
+                        params: Default::default(),
+                    })
+                    .collect();
+                (path.into(), ValidationErrorsKind::Field(issues))
+            })
+            .collect(),
+    )
 }
 
 /// Delegates query param extraction and validation to axum-valid.
@@ -918,6 +979,78 @@ mod tests {
             assert_eq!(body["errors"][path][0]["code"], code, "{data}: {body}");
             assert_eq!(body["errors"].as_object().unwrap().len(), 1, "{body}");
             assert!(!body.to_string().contains("sensitive-value"), "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn json_values_of_the_wrong_kind_for_an_enum_are_reported_by_field() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Language {
+            En,
+        }
+        #[derive(Deserialize, Validate)]
+        #[allow(dead_code)]
+        struct Profile {
+            // A change's field: it may be left out, but `null` is rejected.
+            #[serde(default, deserialize_with = "crate::input::non_null")]
+            language: Option<Language>,
+            #[serde(default)]
+            languages: Vec<Language>,
+        }
+        let app = Router::new().route(
+            "/test",
+            post(|ValidatedJson(_): ValidatedJson<Profile>| async { StatusCode::OK }),
+        );
+        let send = |data: String| {
+            let app = app.clone();
+            async move {
+                let request = Request::builder()
+                    .method("POST")
+                    .uri("/test")
+                    .header("content-type", "application/json")
+                    .body(Body::from(data))
+                    .unwrap();
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                )
+            }
+        };
+        // serde_json reports these as syntax errors; the body is JSON, so they are `422`.
+        for (data, path, code) in [
+            (json!({"language": null}), "language", "invalid_type"),
+            (json!({"language": 7}), "language", "invalid_type"),
+            (json!({"language": true}), "language", "invalid_type"),
+            (json!({"language": ["en"]}), "language", "invalid_type"),
+            (
+                json!({"languages": ["en", null]}),
+                "languages[1]",
+                "invalid_type",
+            ),
+            (json!({"language": "fr"}), "language", "invalid_value"),
+        ] {
+            let (status, body) = send(data.to_string()).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{data}: {body}");
+            assert_eq!(body["code"], "validation_error", "{data}");
+            assert_eq!(body["errors"][path][0]["code"], code, "{data}: {body}");
+            assert_eq!(body["errors"].as_object().unwrap().len(), 1, "{body}");
+        }
+        assert_eq!(
+            send(json!({"language": "en"}).to_string()).await.0,
+            StatusCode::OK
+        );
+        // What is not JSON is still `400 invalid_json`.
+        for data in [r#"{"language": }"#, r#"{"language": "en"} trailing"#, ""] {
+            let (status, body) = send(data.to_owned()).await;
+            assert_eq!(
+                (status, body["code"].as_str()),
+                (StatusCode::BAD_REQUEST, Some("invalid_json")),
+                "{data}"
+            );
         }
     }
 

@@ -3550,6 +3550,7 @@ dependencies = [
  "hmac",
  "jsonwebtoken",
  "lambda_http",
+ "mime",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
