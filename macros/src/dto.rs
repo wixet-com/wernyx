@@ -1,5 +1,6 @@
 //! `#[wx_api::dto]`: OpenAPI constraints and defaults derived from `#[validate]` and `#[serde]`,
-//! and the non-nullable schema of a change's fields (`trim_some`, `non_null`).
+//! and the non-nullable schema of a change's fields (`trim_some`, `trim_multiline_some`,
+//! `non_null`).
 
 use proc_macro2::{Span, TokenStream as TokenStream2, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
@@ -147,7 +148,7 @@ impl Derives {
 }
 
 /// Deserializers of a change's field (`PATCH`): the field may be left out, but not be `null`.
-const NON_NULL_DESERIALIZERS: &[&str] = &["trim_some", "non_null"];
+const NON_NULL_DESERIALIZERS: &[&str] = &["trim_some", "trim_multiline_some", "non_null"];
 
 /// The type inside the `Option` of a field read with a [`NON_NULL_DESERIALIZERS`] function,
 /// which its schemas show without `null`.
@@ -512,6 +513,8 @@ mod tests {
                 name: Option<String>,
                 #[serde(default, deserialize_with = "non_null")]
                 stock: Option<u32>,
+                #[serde(default, deserialize_with = "wx_api::input::trim_multiline_some")]
+                description: Option<String>,
                 #[serde(default)]
                 note: Option<String>,
             }
@@ -524,7 +527,7 @@ mod tests {
         ] {
             assert!(output.contains(expected), "{expected} not in {output}");
         }
-        assert_eq!(output.matches("nullable = false").count(), 2, "{output}");
+        assert_eq!(output.matches("nullable = false").count(), 3, "{output}");
 
         let output = expanded(quote! {
             #[derive(Deserialize, ToSchema, JsonSchema)]

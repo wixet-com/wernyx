@@ -84,10 +84,11 @@ pub use validator;
 /// | `#[validate(email)]` / `#[validate(url)]` | `format = Email` / `format = Uri` |
 /// | `#[serde(default = "default_limit")]` | `default` = the value `default_limit()` returns |
 /// | `#[serde(default)]` on a non-`Option` field | `default` = the type's `Default` value |
-/// | `#[serde(default, deserialize_with = "wx_api::input::trim_some")]` or `non_null` | optional and not nullable, also in `JsonSchema` |
+/// | `#[serde(default, deserialize_with = "wx_api::input::trim_some")]`, `trim_multiline_some` or `non_null` | optional and not nullable, also in `JsonSchema` |
 ///
 /// Validators without an OpenAPI equivalent (`custom`, `regex`, `non_control_character`…) are
-/// enforced but not documented; describe them in the field's doc comment.
+/// enforced but not documented; describe them in the field's doc comment. Multi-line text uses
+/// [`input::multiline_text`] instead of `non_control_character`, which rejects line breaks.
 ///
 /// It is a compile error to write those constraints or `default` by hand in `#[schema]` or
 /// `#[param]`: either they would repeat what is enforced, or they would document something

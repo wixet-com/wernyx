@@ -78,6 +78,58 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
+/// Trims text that may span several lines and turns its line breaks (`\r\n`, `\r`) into `\n`,
+/// so every client stores and shows the same text.
+///
+/// For a multi-line `String` field (a `<textarea>`), next to [`multiline_text`]:
+/// `#[serde(deserialize_with = "wx_api::input::trim_multiline")]`. The field of a change
+/// (`PATCH`) uses [`trim_multiline_some`].
+pub fn trim_multiline<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    Ok(normalize_lines(&value))
+}
+
+/// [`trim_multiline`] for the field of a change (`PATCH`), with the rules of [`trim_some`]: a
+/// missing field is `None`, `null` is rejected and a blank value is kept as `Some("")`.
+pub fn trim_multiline_some<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    Ok(Some(normalize_lines(&value)))
+}
+
+fn normalize_lines(value: &str) -> String {
+    value
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .to_owned()
+}
+
+/// Validates text that may span several lines: line feeds (`\n`) are allowed, and any other
+/// control character, tabs and carriage returns included, is rejected with the code
+/// `non_control_character`, the one of `validator`'s rule for a single line.
+///
+/// Use it with `#[validate(custom(function = "wx_api::input::multiline_text"))]` (also on an
+/// `Option<String>`) and read the field with [`trim_multiline`] or [`trim_multiline_some`], which
+/// turn `\r\n` and `\r` into `\n`. OpenAPI cannot express it, so say in the field's doc comment
+/// that line breaks are allowed.
+pub fn multiline_text(value: &str) -> Result<(), validator::ValidationError> {
+    if value
+        .chars()
+        .any(|character| character.is_control() && character != '\n')
+    {
+        let mut error = validator::ValidationError::new("non_control_character");
+        error.message = Some("line breaks are allowed, other control characters are not".into());
+        return Err(error);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +217,65 @@ mod tests {
         let request: NumberChange = serde_json::from_value(json!({})).unwrap();
         assert_eq!(request.value, None);
         assert!(serde_json::from_value::<NumberChange>(json!({"value": null})).is_err());
+    }
+
+    #[derive(Deserialize, Validate)]
+    struct TextRequest {
+        #[serde(deserialize_with = "trim_multiline")]
+        #[validate(custom(function = "multiline_text"))]
+        text: String,
+        #[serde(default, deserialize_with = "trim_multiline_some")]
+        #[validate(custom(function = "multiline_text"))]
+        change: Option<String>,
+    }
+
+    #[test]
+    fn multiline_text_is_trimmed_with_its_line_breaks_as_line_feeds() {
+        for (input, expected) in [
+            (" First\r\nsecond\rthird\n ", "First\nsecond\nthird"),
+            ("\r\n\n Ana  García \n", "Ana  García"),
+            ("Ana", "Ana"),
+        ] {
+            let request: TextRequest =
+                serde_json::from_value(json!({"text": input, "change": input})).unwrap();
+            assert_eq!(request.text, expected);
+            assert_eq!(request.change.as_deref(), Some(expected));
+            assert!(request.validate().is_ok(), "{input:?}");
+        }
+        let request: TextRequest = serde_json::from_value(json!({"text": "Ana"})).unwrap();
+        assert_eq!(request.change, None);
+        assert!(
+            serde_json::from_value::<TextRequest>(json!({"text": "Ana", "change": null})).is_err()
+        );
+    }
+
+    #[test]
+    fn multiline_text_rejects_other_control_characters() {
+        for text in [
+            "tab\tseparated",
+            "bell\u{7}",
+            "nul\u{0}",
+            "escape\u{1b}[31m",
+            "next\u{85}line",
+        ] {
+            let request: TextRequest = serde_json::from_value(json!({"text": text})).unwrap();
+            let errors = request.validate().unwrap_err();
+            assert_eq!(
+                errors.field_errors()["text"][0].code,
+                "non_control_character",
+                "{text:?}"
+            );
+            let request: TextRequest =
+                serde_json::from_value(json!({"text": "valid", "change": text})).unwrap();
+            assert!(
+                request
+                    .validate()
+                    .unwrap_err()
+                    .field_errors()
+                    .contains_key("change")
+            );
+        }
+        assert!(multiline_text("carriage\rreturn").is_err());
     }
 
     #[test]
