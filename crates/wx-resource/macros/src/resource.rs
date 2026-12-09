@@ -622,6 +622,10 @@ impl Declaration {
             "The MCP tools of [`{name}`]'s operations, generated and custom, built from the \
              same state as [`{name}::router`]."
         );
+        let endpoints_doc = format!(
+            "The routes and the MCP tools of [`{name}`]'s operations, built from one state: \
+             what `router.rs` returns."
+        );
         Ok(quote! {
             #(#attrs)*
             #vis struct #name;
@@ -652,6 +656,19 @@ impl Declaration {
                     let tools = ::wx_api::mcp::Tools::new();
                     #(#tools)*
                     tools
+                }
+
+                #[doc = #endpoints_doc]
+                #vis fn endpoints <#repository> (
+                    state: #state,
+                ) -> ::wx_api::mcp::Endpoints<#user>
+                where
+                    #declared
+                    #state: ::core::clone::Clone + ::core::marker::Send + ::core::marker::Sync + 'static,
+                    #(#predicates,)*
+                {
+                    let tools = Self::tools(&state);
+                    ::wx_api::mcp::Endpoints::new(Self::router(state), tools)
                 }
             }
 

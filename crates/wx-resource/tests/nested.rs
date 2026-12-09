@@ -342,17 +342,13 @@ fn signer() -> CursorSigner {
 
 fn contract(store: Store) -> OwnedResource<User> {
     let crud = Crud::new(Tasks(store), signer());
-    let for_tools = crud.clone();
     OwnedResource::new(
         "/folders/{folder_id}/tasks",
         User(ANA),
         User(LUIS),
-        move |auth| resources::Tasks::router(ResourceState::new(crud.clone(), auth)),
+        move |auth| resources::Tasks::endpoints(ResourceState::new(crud.clone(), auth)),
     )
     .parent(ANA_FOLDER, LUIS_FOLDER)
-    .tools(move || {
-        resources::Tasks::tools(&ResourceState::new(for_tools.clone(), testing::anonymous()))
-    })
     .create(json!({ "text": "buy milk" }))
     .update(json!({ "text": "buy oat milk" }))
 }

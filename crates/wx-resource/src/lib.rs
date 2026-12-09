@@ -171,8 +171,8 @@ pub use wx_resource_macros::operation;
 /// # fn main() {
 /// # let auth: AuthService<User> = wx_api::auth::testing::anonymous();
 /// let state = ResourceState::new(Crud::new(MemoryNotes::default(), CursorSigner::from_key([1; 32])), auth);
-/// let (_router, openapi) = Notes::router(state.clone()).split_for_parts();
-/// let tools = Notes::tools(&state);
+/// let (router, tools) = Notes::endpoints(state).into_parts();
+/// let (_router, openapi) = router.split_for_parts();
 /// // `POST /notes`, `GET /notes/{id}` and `DELETE /notes/{id}`; tools `create_note`,
 /// // `get_note` and `delete_note`.
 /// assert!(openapi.paths.paths.contains_key("/notes/{id}"));
@@ -220,8 +220,11 @@ pub use wx_resource_macros::operation;
 /// replaces its default description. An operation with other rules is not listed: write it as
 /// a custom operation, with the same name if it replaces a generated one.
 ///
-/// It generates `Name::router(state)`, the `OpenApiRouter` of every operation, and
-/// `Name::tools(&state)`, the MCP tools of those that have one. Misuse does not compile:
+/// It generates `Name::endpoints(state)`, the [`Endpoints`](wx_api::mcp::Endpoints) the
+/// module's `router.rs` returns: the `OpenApiRouter` of every operation and the MCP tools of
+/// those that have one, built from the same state. `Name::router(state)` and
+/// `Name::tools(&state)` are each half, for a module that composes them with others by hand.
+/// Misuse does not compile:
 ///
 /// ```compile_fail
 /// # #[derive(Clone)] struct User;

@@ -10,7 +10,7 @@ use serde_json::json;
 use wx_api::{
     application::ApplicationError,
     auth::AuthService,
-    mcp::Tools,
+    mcp::{Endpoints, Tools},
     pagination::{CursorPage, CursorSigner, ListQuery},
     utoipa_axum::router::OpenApiRouter,
     uuid::Uuid,
@@ -115,14 +115,12 @@ fn tools(crud: Crud<Notes>) -> Tools<User> {
 
 fn contract(notes: Notes) -> OwnedResource<User> {
     let crud = Crud::new(notes, CursorSigner::from_key([3; 32]));
-    let for_tools = crud.clone();
     OwnedResource::new(
         "/notes",
         User(Uuid::from_u128(1)),
         User(Uuid::from_u128(2)),
-        move |auth| router(crud.clone(), auth),
+        move |auth| Endpoints::new(router(crud.clone(), auth), tools(crud.clone())),
     )
-    .tools(move || tools(for_tools.clone()))
     .create(json!({ "text": "milk" }))
     .update(json!({ "text": "oat milk" }))
 }

@@ -154,7 +154,7 @@ pub struct ProductsState<R> {
 
 let crud = Crud::new(repository, signer);
 router.with_state(ProductsState { use_cases: UseCases::new(crud.clone()), crud, auth })
-// mcp.rs: features::get_product::tool::<R>(crud.clone())
+// and the tools from the same value: features::get_product::tool::<R>(crud.clone())
 ```
 
 ## When it does not fit

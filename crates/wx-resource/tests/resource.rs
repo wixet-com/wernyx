@@ -47,14 +47,12 @@ mod full {
 
 fn contract(notes: Notes) -> OwnedResource<User> {
     let crud = crud(notes);
-    let for_tools = crud.clone();
     OwnedResource::new(
         "/notes",
         User(Uuid::from_u128(1)),
         User(Uuid::from_u128(2)),
-        move |auth| full::Notes::router(ResourceState::new(crud.clone(), auth)),
+        move |auth| full::Notes::endpoints(ResourceState::new(crud.clone(), auth)),
     )
-    .tools(move || full::Notes::tools(&ResourceState::new(for_tools.clone(), testing::anonymous())))
     .create(json!({ "text": "milk" }))
     .update(json!({ "text": "oat milk" }))
 }

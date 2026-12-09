@@ -39,7 +39,7 @@ wx_resource::resource! {
 
 - `GET /products`, `GET /products/{id}`, `POST /products`, `PATCH /products/{id}` and `DELETE /products/{id}`, with their OpenAPI, the `bearerAuth` security and the `404` of each item operation.
 - The tools `list_products`, `get_product`, `create_product`, `update_product` and `delete_product`, plus those of the custom operations.
-- `Products::router(state)` and `Products::tools(&state)`, which `router.rs` and `mcp.rs` return.
+- `Products::endpoints(state)`, which `router.rs` returns: the routes and the tools, built from the same state (`wx_api::mcp::Endpoints`). `Products::router(state)` and `Products::tools(&state)` are each half.
 
 The names come from the declaration: `Products` is the plural (`list_products`, "the authenticated user's products") and `Product` the singular (`get_product`, "Product not found"). Write the doc comment of an operation only when its default text says too little: the default of `list` does not know the filters.
 
@@ -60,7 +60,7 @@ wx_resource::resource! {
 }
 ```
 
-Without `state`, the state is [`ResourceState`](crate::ResourceState) (`Crud<R>` and the `AuthService`): `Tags::router(ResourceState::new(crud, auth))`.
+Without `state`, the state is [`ResourceState`](crate::ResourceState) (`Crud<R>` and the `AuthService`): `Tags::endpoints(ResourceState::new(crud, auth))`.
 
 ## A singular resource
 
@@ -84,7 +84,7 @@ wx_resource::resource! {
 | `update(I)` | `PATCH /me/profile`, body `I` | write, idempotent | `404 not_found` when the user has none |
 | `delete` | `DELETE /me/profile`, `204` | write | `404 not_found` when the user has none |
 
-The operations are named after the item (`get_profile`, `update_profile`) and so is the default tag (`Profile`); the resource's name is only the type of `router` and `tools`, and it must differ from the item's, which it would hide. The repository implements the traits of [`singular`](crate::singular) (`Get`, `Create`, `Update`, `Delete`, keyed by the `Owner` alone) and the use cases are [`Singular`](crate::singular::Singular). Without `state`, the state is [`SingularState`](crate::SingularState): `ProfileResource::router(SingularState::new(Singular::new(repository), auth))`. A custom state provides `Singular<R>`.
+The operations are named after the item (`get_profile`, `update_profile`) and so is the default tag (`Profile`); the resource's name is only the type of `endpoints`, `router` and `tools`, and it must differ from the item's, which it would hide. The repository implements the traits of [`singular`](crate::singular) (`Get`, `Create`, `Update`, `Delete`, keyed by the `Owner` alone) and the use cases are [`Singular`](crate::singular::Singular). Without `state`, the state is [`SingularState`](crate::SingularState): `ProfileResource::endpoints(SingularState::new(Singular::new(repository), auth))`. A custom state provides `Singular<R>`.
 
 The table makes the owner unique (the user as the primary key, or a `UNIQUE` column), and the create is one statement that adds nothing when the user already has an item (`INSERT … ON CONFLICT (user_id) DO NOTHING RETURNING …`), so two concurrent creates make one item and the second answers `already_exists`. No input names an item or an owner, so there is no other user's item to reach: isolation does not depend on a check in each query.
 

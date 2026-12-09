@@ -19,7 +19,7 @@ use wx_api::{
         http::{Request, StatusCode},
     },
     mcp::{
-        Tools,
+        Endpoints, Tools,
         testing::{McpTestClient, READ_ONLY_TOKEN, json_body, request},
     },
     utoipa_axum::router::OpenApiRouter,
@@ -29,8 +29,7 @@ use wx_api::{
 /// Fields that would name an owner or choose an id; an owned resource's input rejects them.
 const FORGED_FIELDS: [&str; 4] = ["id", "user_id", "owner_id", "owner"];
 
-type RouterFactory<U> = Box<dyn Fn(AuthService<U>) -> OpenApiRouter>;
-type ToolsFactory<U> = Box<dyn Fn() -> Tools<U>>;
+type EndpointsFactory<U> = Box<dyn Fn(AuthService<U>) -> Endpoints<U>>;
 
 /// The owned-resource contract of one collection, checked with [`check`](Self::check).
 ///
@@ -39,11 +38,9 @@ type ToolsFactory<U> = Box<dyn Fn() -> Tools<U>>;
 /// async fn products_are_an_owned_resource() {
 ///     let repository = FakeRepository::default();
 ///     let signer = CursorSigner::from_key([7; 32]);
-///     let (r, s) = (repository.clone(), signer.clone());
 ///     OwnedResource::new("/products", user(USER_A), user(USER_B), move |auth| {
-///         router::router(r.clone(), s.clone(), auth)
+///         router::endpoints(repository.clone(), signer.clone(), auth)
 ///     })
-///     .tools(move || mcp::tools(repository.clone(), signer.clone()))
 ///     .create(json!({ "name": "Keyboard", "description": "Mechanical" }))
 ///     .update(json!({ "name": "Keyboard TKL" }))
 ///     .check()
@@ -73,8 +70,7 @@ pub struct OwnedResource<U: AuthenticatedUser> {
     parent: Option<Parent>,
     owner: U,
     other: U,
-    router: RouterFactory<U>,
-    tools: Option<ToolsFactory<U>>,
+    endpoints: EndpointsFactory<U>,
     create: Option<Value>,
     update: Option<Value>,
 }
@@ -107,12 +103,13 @@ struct Operations {
 
 impl<U: AuthenticatedUser> OwnedResource<U> {
     /// `collection` is the collection's path (`/products`); `owner` and `other` are two
-    /// different users; `router` builds the module's router with the authentication it gets.
+    /// different users; `endpoints` builds the module's routes and tools (what its `router.rs`
+    /// returns) with the authentication it gets. The tools are checked when there are any.
     pub fn new(
         collection: &str,
         owner: U,
         other: U,
-        router: impl Fn(AuthService<U>) -> OpenApiRouter + 'static,
+        endpoints: impl Fn(AuthService<U>) -> Endpoints<U> + 'static,
     ) -> Self {
         assert_ne!(owner.id(), other.id(), "the two users must be different");
         Self {
@@ -120,8 +117,7 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
             parent: None,
             owner,
             other,
-            router: Box::new(router),
-            tools: None,
+            endpoints: Box::new(endpoints),
             create: None,
             update: None,
         }
@@ -183,12 +179,6 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
         fields
     }
 
-    /// The module's tools, to check them too.
-    pub fn tools(mut self, tools: impl Fn() -> Tools<U> + 'static) -> Self {
-        self.tools = Some(Box::new(tools));
-        self
-    }
-
     /// A valid create body (and tool arguments): a JSON object.
     pub fn create(mut self, body: Value) -> Self {
         assert!(body.is_object(), "the create body is a JSON object");
@@ -215,7 +205,7 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
                 self.collection
             );
         }
-        for operation in testing::assert_user_required(|auth| (self.router)(auth)).await {
+        for operation in testing::assert_user_required(|auth| self.router(auth)).await {
             checked.push(format!("REST {operation}: 401 anonymous, 403 unlinked"));
         }
         let operations = self.operations();
@@ -244,10 +234,10 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
         };
         self.check_rest(&http, &operations, create, &create_body, &mut checked)
             .await;
-        if let Some(tools) = &self.tools {
+        if !self.tools().is_empty() {
             let mcp = Mcp {
-                owner: McpTestClient::authenticated(self.owner.clone(), tools()),
-                other: McpTestClient::authenticated(self.other.clone(), tools()),
+                owner: McpTestClient::authenticated(self.owner.clone(), self.tools()),
+                other: McpTestClient::authenticated(self.other.clone(), self.tools()),
             };
             self.check_tools(&mcp, &operations, &create_body, &mut checked)
                 .await;
@@ -255,14 +245,23 @@ impl<U: AuthenticatedUser> OwnedResource<U> {
         checked
     }
 
+    fn router(&self, auth: AuthService<U>) -> OpenApiRouter {
+        (self.endpoints)(auth).into_router()
+    }
+
+    /// The tools take the user from the token: the authentication only completes the state.
+    fn tools(&self) -> Tools<U> {
+        (self.endpoints)(testing::anonymous()).into_tools()
+    }
+
     fn client(&self, user: &U) -> Router {
-        (self.router)(testing::authenticated(user.clone()))
+        self.router(testing::authenticated(user.clone()))
             .split_for_parts()
             .0
     }
 
     fn operations(&self) -> Operations {
-        let (_, openapi) = (self.router)(testing::anonymous()).split_for_parts();
+        let (_, openapi) = self.router(testing::anonymous()).split_for_parts();
         let document = serde_json::to_value(openapi).expect("OpenAPI serializes");
         let mut operations = Operations::default();
         let item_prefix = format!("{}/{{", self.items());

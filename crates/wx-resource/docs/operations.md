@@ -84,21 +84,21 @@ Name the input for the agent (`changes`, `filters`): it is a field of the tool's
 
 ## Composing the module
 
-In a module declared with [`resource!`](crate::resource), list the operation in its `custom` field: it joins the generated operations in `Name::router` and `Name::tools` (`resources.md`). Otherwise, the module's router and tools take the generated items:
+In a module declared with [`resource!`](crate::resource), list the operation in its `custom` field: it joins the generated operations in `Name::endpoints` (`resources.md`). Otherwise, the module's `router.rs` takes the generated items and returns its routes and tools together, from one state:
 
 ```rust,ignore
 // products/router.rs
-OpenApiRouter::new()
+let crud = Crud::new(repository, signer);
+let tools = Tools::new()
+    .tool(features::list_products::tool::<R>(crud.clone()))
+    .tool(features::create_product::tool::<R>(crud.clone()));
+let router = OpenApiRouter::new()
     .routes(wx_api::routes!(
         features::list_products::handler::<R>,
         features::create_product::handler::<R>,
     ))
-    .with_state(ProductsState { use_cases, auth })
-
-// products/mcp.rs
-Tools::new()
-    .tool(features::list_products::tool::<R>(crud.clone()))
-    .tool(features::create_product::tool::<R>(crud))
+    .with_state(ProductsState { use_cases: UseCases::new(crud.clone()), crud, auth });
+Endpoints::new(router, tools)
 ```
 
 `tool` takes the operation's state; the router state provides it to `handler` through `FromRef`, as for any handler (`ProductsState` has a `crud: Crud<R>` field and derives `wx_api::FromRef`).
