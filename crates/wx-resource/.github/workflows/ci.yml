@@ -39,7 +39,7 @@ jobs:
           path: wx-resource
       - uses: actions/checkout@v7
         with:
-          repository: wixet-limited/wixet-api
+          repository: wixet-stack/wixet-api
           ref: ${{ vars.WX_API_REF || 'master' }}
           token: ${{ secrets.WX_API_TOKEN || github.token }}
           path: wx-api
@@ -63,7 +63,7 @@ jobs:
           path: wx-resource
       - uses: actions/checkout@v7
         with:
-          repository: wixet-limited/wixet-api
+          repository: wixet-stack/wixet-api
           ref: ${{ vars.WX_API_REF || 'master' }}
           token: ${{ secrets.WX_API_TOKEN || github.token }}
           path: wx-api
@@ -85,7 +85,7 @@ jobs:
           path: wx-resource
       - uses: actions/checkout@v7
         with:
-          repository: wixet-limited/wixet-api
+          repository: wixet-stack/wixet-api
           ref: ${{ vars.WX_API_REF || 'master' }}
           token: ${{ secrets.WX_API_TOKEN || github.token }}
           path: wx-api
@@ -107,7 +107,7 @@ jobs:
           path: wx-resource
       - uses: actions/checkout@v7
         with:
-          repository: wixet-limited/wixet-api
+          repository: wixet-stack/wixet-api
           ref: ${{ vars.WX_API_REF || 'master' }}
           token: ${{ secrets.WX_API_TOKEN || github.token }}
           path: wx-api
