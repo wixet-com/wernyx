@@ -278,6 +278,11 @@ impl<U: AuthenticatedUser> Tools<U> {
         self
     }
 
+    /// Whether there are no tools: a module that only has routes.
+    pub fn is_empty(&self) -> bool {
+        self.tools.is_empty()
+    }
+
     pub(crate) fn into_registry(self, metrics: McpMetrics) -> anyhow::Result<Registry<U>> {
         if self.tools.is_empty() {
             anyhow::bail!("The MCP server has no tools");

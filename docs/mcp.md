@@ -44,17 +44,26 @@ pub async fn tool<R: UserRepository>(
     Ok(use_cases.me((*user).clone()))
 }
 
-// <module>/mcp.rs: composes the module's tools, as router.rs composes the handlers.
-pub fn tools<R: UserRepository>(repository: R, signer: CursorSigner) -> Tools<AppUser> {
-    Tools::new().tool(
+// <module>/router.rs: the routes and the tools, from the same use cases.
+pub fn endpoints<R: UserRepository>(
+    repository: R,
+    signer: CursorSigner,
+    auth: AuthService<AppUser>,
+) -> Endpoints<AppUser> {
+    let use_cases = UseCases::new(repository, signer);
+    let tools = Tools::new().tool(
         Tool::read_only(
             "whoami",
             "Returns the authenticated user in this application: id, email, and name.",
-            UseCases::new(repository, signer),
+            use_cases.clone(),
             features::whoami::tool::<R>,
         )
         .title("Who am I"),
-    )
+    );
+    let router = OpenApiRouter::new()
+        .routes(wx_api::routes!(features::whoami::handler::<R>))
+        .with_state(UsersState { use_cases, auth });
+    Endpoints::new(router, tools)
 }
 ```
 
@@ -85,7 +94,7 @@ What to expose: the operations an agent needs to finish a task for the user (cre
 
 With a token without `mcp:write` (the user did not grant it), the write tools are still listed. Calling one answers `403 insufficient_scope` with `scope="mcp:read mcp:write"` in the challenge, so the client can ask the user for that permission (step-up); the tool dispatch also refuses it, whatever reaches it, with an `isError` result `insufficient_scope`. See `docs/decisions/0011-mcp-write-tools.md`.
 
-`Tools::merge` combines those of several modules. When the server is built, each tool is checked: a unique `snake_case` name of 1 to 64 characters; a non-empty description; input with `additionalProperties: false`; output of object type. A failure prevents startup.
+[`Endpoints::merge`](crate::mcp::Endpoints::merge) combines the routes and tools of several modules (`Tools::merge`, the tools alone). When the server is built, each tool is checked: a unique `snake_case` name of 1 to 64 characters; a non-empty description; input with `additionalProperties: false`; output of object type. A failure prevents startup.
 
 ## Composition
 
@@ -95,7 +104,9 @@ wx_api::run(Components::new().database().cursors().auth().mcp(), bootstrap::buil
 
 // build_app(resources: Resources<Database, Cursors, Auth, Mcp>)
 let auth = resources.auth_service(user_repository.clone()).await?;
-let tools = users::mcp::tools(user_repository.clone(), signer.clone());
+let (router, tools) = users::router::endpoints(user_repository.clone(), signer.clone(), auth.clone())
+    .merge(products::router::endpoints(product_repository, signer, auth))
+    .into_parts();
 let mcp = resources.mcp(user_repository.clone(), tools).await?;
 Ok(Application::from_router(wx_api::service_info!(), router).with_mcp(mcp))
 ```
@@ -153,7 +164,8 @@ With Cognito, clients must be registered beforehand and *resource indicators* de
 [`mcp::testing`](crate::mcp::testing) (features `mcp` and `test-util`) tests tools through the full server, replacing only token verification: authorization, rmcp, validation and error translation are the production ones.
 
 ```rust,ignore
-let client = McpTestClient::authenticated(user, users::mcp::tools(repository, signer));
+let tools = users::router::endpoints(repository, signer, auth::testing::anonymous()).into_tools();
+let client = McpTestClient::authenticated(user, tools);
 let output = client.call_tool("whoami", json!({})).await;
 assert!(!output.is_error);
 assert_eq!(output.content["id"], json!(user_id));

@@ -68,7 +68,6 @@ src/
       mod.rs
       <operation>.rs
     router.rs
-    mcp.rs                        # Only with MCP tools
     api.rs                        # Only if other modules use it
 ```
 
@@ -82,9 +81,9 @@ The `mod.rs` files organize modules and exports; they do not introduce delegatio
 - `application/`: `UseCases` methods that implement the operations directly and call the repository contract. Do not go back to `execute` functions next to the handlers. They receive normalized/validated input and trusted identity; they apply authorization, business rules and coordination. They do not use Axum, `CurrentUser` or HTTP errors/status codes.
 - `domain/`: models and repository/listing contracts, without PostgreSQL or generated types. Models may share output with `Serialize` and `ToSchema` when the public contract matches; review new fields as API changes. Separate responses when representation, security or evolution require it. Keep input DTOs separate.
 - `infrastructure/`: concrete persistence adapters and result mapping, with parameterized queries. Apply relations/ownership in SQL and guarantee integrity and atomicity; do not load other users' data to filter it in memory.
-- `router.rs`: registers the resource's handlers with [`routes!`](crate::routes) on an `OpenApiRouter` and applies its state. The method and path are written once, in each handler's `#[utoipa::path]`: the router serves what the document describes, and there is no list of paths to keep in sync. Bootstrap combines modules and selects the concrete implementations; it contains no business rules.
+- `router.rs`: the module's [`Endpoints`](crate::mcp::Endpoints), built from one state: it registers the handlers with [`routes!`](crate::routes) on an `OpenApiRouter`, adds the MCP tools of `features/` (`mcp` feature) and applies the state to both, so REST and MCP call the same use cases. The method and path are written once, in each handler's `#[utoipa::path]`: the router serves what the document describes, and there is no list of paths to keep in sync. Each tool lives in `features/` next to its input, receives the authenticated user and calls a `UseCases` method; see [`guides::mcp`](crate::guides::mcp). A module without tools returns `Endpoints::from_router(router)`, or its `OpenApiRouter` when the application has no MCP. Bootstrap merges the modules' endpoints and selects the concrete implementations; it contains no business rules.
 - `api.rs` (optional): the module's public interface for other modules. See «Between modules».
-- `mcp.rs` (optional, `mcp` feature): composes the resource's MCP tools, as `router.rs` composes the handlers. Each tool lives in `features/` next to its input, receives the authenticated user and calls a `UseCases` method; see [`guides::mcp`](crate::guides::mcp). `domain/`, `application/` and `infrastructure/` know nothing about MCP.
+- `domain/`, `application/` and `infrastructure/` know nothing about HTTP or MCP.
 
 A valid use case does not imply an authorized operation. If a CLI invokes it tomorrow, that adapter must provide the same input and identity contract. State-dependent checks must use restricted SQL or transactions to avoid races.
 
@@ -117,7 +116,7 @@ Each module is a box: it owns its tables and its rules, and the others only use 
 | Read data from another module | A method of its interface (`count_owned`, `get`). If a `JOIN` is needed, a public view of the other module. |
 | Write to several modules | A process module that calls each one's interface, step by step. |
 | React to a fact from another module | Call it from the process that causes it. If it needs to be decoupled in time, events with an outbox: agree on it first. |
-| Compose | Bootstrap builds the implementations and passes them to whoever uses them: `router(...)`, `mcp::tools(...)`. |
+| Compose | Bootstrap builds the implementations and passes them to whoever uses them: `<module>::router::endpoints(...)`. |
 
 ```rust,ignore
 // products/api.rs: the only thing other modules see of products

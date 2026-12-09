@@ -72,6 +72,7 @@
 
 mod authorization;
 mod config;
+mod endpoints;
 mod handler;
 mod metrics;
 #[cfg(feature = "test-util")]
@@ -88,6 +89,7 @@ use rmcp::transport::streamable_http_server::{
 #[cfg(feature = "auth-jwt")]
 pub(crate) use authorization::VerifiedToken;
 pub(crate) use config::McpConfig;
+pub use endpoints::Endpoints;
 pub use tools::{NoInput, READ_SCOPE, Tool, Tools, WRITE_SCOPE, WriteTool};
 
 use self::{
