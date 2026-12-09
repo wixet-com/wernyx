@@ -289,7 +289,7 @@ pub fn router(use_cases: UseCases, auth: AuthService<User>) -> OpenApiRouter {
 
 [`#[derive(wx_api::FromRef)]`](crate::FromRef) writes `impl FromRef<State> for FieldType` for each field, also for generic states (`State<R>`), which Axum's own derive does not support; two fields of the same type are a compile error. Each extraction only copies pointers. The real reference is in `src/modules/users/router.rs` of the example application.
 
-In tests, [`auth::testing`](crate::auth::testing) (feature `test-util`) provides services without a real provider: `anonymous()`, `authenticated(user)` and `unlinked()`. [`assert_user_required(router)`](crate::auth::testing::assert_user_required) checks every route of a module at once: each operation that requires a user, read from the router's OpenAPI, answers `401` and `403`; assert the returned list so a new route is not left out.
+In tests, [`auth::testing`](crate::auth::testing) (feature `test-util`) provides services without a real provider: `anonymous()`, `authenticated(user)` and `unlinked()`. [`assert_user_required(router)`](crate::auth::testing::assert_user_required) checks every route of a module at once: each operation that requires a user, read from the router's OpenAPI, answers `401` and `403`; assert the returned list so a new route is not left out. A handler without `CurrentUser` is public and nothing else marks it: [`anonymous_operations(openapi)`](crate::auth::testing::anonymous_operations) lists the operations that answer without credentials (public, or with `OptionalUser`); compare it with an explicit list in one test over the whole application, so an operation opened by mistake fails that test.
 
 ## Compilation errors
 

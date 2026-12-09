@@ -120,6 +120,62 @@ where
     checked
 }
 
+/// The operations of an OpenAPI document that answer without credentials (`"GET /users"`),
+/// sorted: public ones (no `security`) and those with an
+/// [`OptionalUser`](super::OptionalUser).
+///
+/// A handler without [`CurrentUser`](super::CurrentUser) is public, and nothing else shows it.
+/// Compare the result with an explicit list in a test over the whole application, so that an
+/// operation opened by mistake fails the test instead of reaching production.
+///
+/// ```
+/// # #[derive(Clone)] struct User;
+/// # impl wx_api::auth::AuthenticatedUser for User {
+/// #     fn id(&self) -> uuid::Uuid { uuid::Uuid::nil() }
+/// #     fn email(&self) -> &str { "" }
+/// # }
+/// use wx_api::auth::{AuthService, CurrentUser, testing};
+/// use wx_api::utoipa_axum::router::OpenApiRouter;
+///
+/// #[wx_api::endpoint]
+/// #[utoipa::path(get, path = "/status", responses((status = 200)))]
+/// async fn status() {}
+///
+/// #[wx_api::endpoint]
+/// #[utoipa::path(delete, path = "/items/{id}", responses((status = 204)))]
+/// async fn delete_item(CurrentUser(_user): CurrentUser<User>) {}
+///
+/// let router: OpenApiRouter = OpenApiRouter::new()
+///     .routes(wx_api::routes!(status))
+///     .routes(wx_api::routes!(delete_item))
+///     .with_state(testing::anonymous::<User>());
+/// assert_eq!(testing::anonymous_operations(router.get_openapi()), ["GET /status"]);
+/// ```
+pub fn anonymous_operations(openapi: &utoipa::openapi::OpenApi) -> Vec<String> {
+    let document = serde_json::to_value(openapi).expect("OpenAPI serializes");
+    let mut operations: Vec<String> = document["paths"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .flat_map(|(path, item)| {
+            item.as_object()
+                .into_iter()
+                .flatten()
+                // A path item also holds `parameters`, `summary`...: only its operations count.
+                .filter(|(method, _)| OPERATION_METHODS.contains(&method.as_str()))
+                .filter(|(_, operation)| !requires_user(operation))
+                .map(move |(method, _)| format!("{} {path}", method.to_ascii_uppercase()))
+        })
+        .collect();
+    operations.sort();
+    operations
+}
+
+/// The fields of an OpenAPI path item that are operations.
+const OPERATION_METHODS: &[&str] = &[
+    "get", "put", "post", "delete", "options", "head", "patch", "trace",
+];
+
 /// Whether the operation's `security` requires a user: present, not empty, and without the
 /// empty requirement that marks an optional user.
 fn requires_user(operation: &Value) -> bool {
@@ -184,7 +240,7 @@ impl<U: AuthenticatedUser> UserResolver for Linked<U> {
 mod tests {
     use serde_json::json;
 
-    use super::{concrete_path, requires_user};
+    use super::{anonymous_operations, concrete_path, requires_user};
 
     #[test]
     fn only_required_users_are_checked() {
@@ -197,6 +253,24 @@ mod tests {
         ));
         assert!(!requires_user(&json!({ "security": [] })));
         assert!(!requires_user(&json!({ "operationId": "health" })));
+    }
+
+    #[test]
+    fn anonymous_operations_are_the_public_and_optional_ones() {
+        let openapi: utoipa::openapi::OpenApi = serde_json::from_value(json!({
+            "openapi": "3.1.0",
+            "info": { "title": "t", "version": "1" },
+            "paths": {
+                "/items": {
+                    "parameters": [],
+                    "get": { "responses": {} },
+                    "post": { "responses": {}, "security": [{ "bearerAuth": [] }] }
+                },
+                "/feed": { "get": { "responses": {}, "security": [{}, { "bearerAuth": [] }] } }
+            }
+        }))
+        .unwrap();
+        assert_eq!(anonymous_operations(&openapi), ["GET /feed", "GET /items"]);
     }
 
     #[test]
