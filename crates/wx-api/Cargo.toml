@@ -1,0 +1,100 @@
+[package]
+name = "wx-api"
+# wx-api-macros has the same version.
+version = "0.2.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Reusable infrastructure for Axum APIs: authentication, validation, pagination and HTTP/Lambda runtime"
+license.workspace = true
+repository.workspace = true
+publish = false
+readme = "README.md"
+include = ["Cargo.toml", "README.md", "CHANGELOG.md", "LICENSE", "docs/**", "src/**", "tests/**", "examples/**"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = []
+# Generic JWT/JWKS verifier (`AUTH_PROVIDER=jwt`).
+auth-jwt = ["dep:jsonwebtoken", "dep:reqwest"]
+# Verifier presets: `AUTH_PROVIDER=better-auth-jwt` and `AUTH_PROVIDER=cognito`.
+auth-better-auth-jwt = ["auth-jwt"]
+auth-cognito = ["auth-jwt"]
+runtime-lambda = ["dep:lambda_http"]
+# Metrics (OTLP or CloudWatch EMF) and traces (OTLP, with `OTEL_TRACES_EXPORTER=otlp`).
+otel = [
+    "dep:opentelemetry_sdk",
+    "dep:opentelemetry-otlp",
+    "dep:tracing-opentelemetry",
+    "opentelemetry/trace",
+    "opentelemetry_sdk/trace",
+    "opentelemetry-otlp/trace",
+]
+# MCP server (sessionless Streamable HTTP) with OAuth authorization at `/mcp`. Works with
+# the JWT verifier (`auth-jwt` or its presets); see `guides::mcp`.
+mcp = ["dep:rmcp", "dep:schemars"]
+# Utilities for application tests (`metrics::testing`); dev-dependencies only.
+test-util = ["dep:opentelemetry_sdk", "opentelemetry_sdk/testing", "dep:tower"]
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+axum-valid = { version = "0.25.0", default-features = false, features = ["validator", "json", "query", "422", "into_json"] }
+base64 = "0.23.1"
+deadpool-postgres = "0.15.0"
+hmac = "0.13.0"
+jsonwebtoken = { version = "12.0.0", optional = true, default-features = false, features = ["rust_crypto", "use_pem"] }
+mime = "0.3.17"
+opentelemetry = { version = "0.33.1", default-features = false, features = ["metrics"] }
+opentelemetry_sdk = { version = "0.33.1", optional = true, default-features = false, features = ["metrics", "internal-logs"] }
+opentelemetry-otlp = { version = "0.33.1", optional = true, default-features = false, features = ["http-proto", "reqwest-blocking-client", "reqwest-rustls", "metrics", "internal-logs"] }
+lambda_http = { version = "1.3.2", optional = true, default-features = false, features = ["apigw_http"] }
+pastey = "0.2.3"
+reqwest = { version = "0.13.5", optional = true, default-features = false, features = ["rustls", "json"] }
+rmcp = { version = "3.12.1", optional = true, default-features = false, features = ["server", "transport-streamable-http-server"] }
+rustls = { version = "0.23.48", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
+schemars = { version = "1.2.3", optional = true, features = ["uuid1"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+serde_path_to_error = "0.1.20"
+sha2 = "0.11.3"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+tokio-postgres = { version = "0.7.19", features = ["with-uuid-1"] }
+tokio-postgres-rustls = "0.14.0"
+tower = { version = "0.5.3", optional = true, default-features = false, features = ["util"] }
+tower-http = { version = "0.7.1", default-features = false, features = ["catch-panic", "cors", "trace"] }
+tracing = "0.1.44"
+tracing-opentelemetry = { version = "0.34.0", optional = true, default-features = false }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["ansi", "env-filter", "fmt", "json", "std"] }
+utoipa = { version = "6.0.0", features = ["uuid"] }
+utoipa-axum = "0.3.0"
+url = "2.5.9"
+uuid = { version = "1.29.3", features = ["serde", "v4"] }
+validator = { version = "0.20.0", features = ["derive", "unic"] }
+webpki-roots = "1.0.12"
+wx-api-macros = { version = "=0.2.0", path = "../wx-api-macros" }
+
+[dev-dependencies]
+serde_urlencoded = "0.7.1"
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["metrics", "testing"] }
+tokio = { version = "1.54.1", features = ["test-util"] }
+tower = { version = "0.5.3", features = ["util"] }
+uuid = { version = "1.29.3", features = ["v7"] }
+
+[[example]]
+name = "better_auth"
+required-features = ["auth-better-auth-jwt"]
+
+[[example]]
+name = "cognito"
+required-features = ["auth-cognito"]
+
+[[test]]
+name = "mcp"
+required-features = ["mcp", "test-util"]
+
+[[test]]
+name = "endpoint"
+required-features = ["test-util"]

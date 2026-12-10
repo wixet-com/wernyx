@@ -17,7 +17,7 @@ Format: `NNNN-title.md`, numbered in order and in English. A record is not rewri
 | [0007 — Input rules declared once, documented by a macro](0007-input-rules-declared-once.md) | Accepted |
 | [0008 — OpenAPI security and input derived from the handler's signature](0008-security-derived-from-the-signature.md) | Accepted |
 | [0009 — Page parameters declared once, in the core](0009-page-parameters-declared-once.md) | Accepted |
-| [0010 — Resource conventions live outside the core, in `wx-resource`](0010-resource-conventions-outside-the-core.md) | Accepted |
+| [0010 — Resource conventions live outside the core, in `wx-resource`](0010-resource-conventions-outside-the-core.md) | Accepted; its repository layout superseded by 0019 |
 | [0011 — MCP write tools behind their own scope](0011-mcp-write-tools.md) | Accepted |
 | [0012 — A listing's keyset specification declared once](0012-keyset-specification-declared-once.md) | Accepted |
 | [0013 — Router states derive `FromRef`, also when generic](0013-router-state-derives-from-ref.md) | Accepted |
@@ -26,3 +26,4 @@ Format: `NNNN-title.md`, numbered in order and in English. A record is not rewri
 | [0016 — Each error response lists its codes, and a `409` is declared once](0016-error-codes-in-the-contract.md) | Accepted |
 | [0017 — Responses are not stored by default](0017-responses-are-not-stored-by-default.md) | Accepted |
 | [0018 — A module's routes and tools are composed once](0018-module-endpoints-composed-once.md) | Accepted |
+| [0019 — The libraries share one workspace; applications live in `wixet-starter`](0019-libraries-in-one-workspace-applications-in-the-starter.md) | Accepted |

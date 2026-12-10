@@ -1,5 +1,5 @@
-# Same checks as `just release-check`, except `semver` and `changelog`, which only make sense
-# before tagging a release.
+# Same checks as `just release-check <crate>` for every library, except `semver` and `changelog`,
+# which only make sense before tagging a release. Every job covers the whole workspace.
 name: CI
 
 on:

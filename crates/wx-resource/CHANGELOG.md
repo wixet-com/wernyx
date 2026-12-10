@@ -8,6 +8,10 @@ Each breaking entry is marked **(breaking)** and says how to migrate.
 
 Will be released as 0.1.0.
 
+### Changed
+
+- `wx-resource` moves into the `wx-api` repository, in one Cargo workspace (`crates/wx-resource`), with its history (`wx-api`'s decision 0019). An application takes both crates from git at the same `tag` or `rev`.
+
 ### Added
 
 - `#[wx_resource::operation(http(...), mcp(...))]`: an async function `(state, user: Arc<User>[, path parameters][, input]) -> Result<Output, ApplicationError>` exposed as a REST handler (`handler`, through `#[wx_api::endpoint]`) and as an MCP tool (`tool(state)`), with the input source, status, tool kind and scope, names and descriptions derived from the function, the HTTP method and the doc comment. `Done`, the `{}` output of the tool of an operation that returns nothing. Requires `wx-api` with the `mcp` feature. Path parameters are arguments named after the route's segments (`{id}` → `id: Uuid`), next to one query or body input; with them, the tool's input is a closed object with a field per argument (`{"id": …, "changes": {…}}`). See `guides::operations` and `docs/decisions/0001-operation-defined-once.md` and `0002-path-parameters-by-name.md`.

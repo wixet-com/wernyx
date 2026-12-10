@@ -1,23 +1,12 @@
-[workspace]
-# `wx-resource-macros` holds the procedural macros that wx-resource re-exports
-# (`#[wx_resource::operation]`). Both crates share version and MSRV; the exact `=` requirement
-# below makes cargo reject a mismatch.
-members = ["macros"]
-
-[workspace.package]
-version = "0.1.0"
-edition = "2024"
-# MSRV: the same as wx-api. Raising it is a breaking change.
-rust-version = "1.89"
-license = "MIT"
-
 [package]
 name = "wx-resource"
-version.workspace = true
+# wx-resource-macros has the same version.
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "Resource conventions on top of wx-api: one definition for a REST operation and its MCP tool"
 license.workspace = true
+repository.workspace = true
 publish = false
 readme = "README.md"
 include = ["Cargo.toml", "README.md", "CHANGELOG.md", "LICENSE", "docs/**", "src/**", "tests/**"]
@@ -29,8 +18,8 @@ all-features = true
 serde = { version = "1.0.229", features = ["derive"] }
 # wx-resource uses only wx-api's public API (decision 0010 of wx-api). Operations are exposed
 # as MCP tools, so the `mcp` feature is always on.
-wx-api = { path = "../wx-api", default-features = false, features = ["mcp"] }
-wx-resource-macros = { path = "macros", version = "=0.1.0" }
+wx-api = { version = "0.2.0", path = "../wx-api", default-features = false, features = ["mcp"] }
+wx-resource-macros = { version = "=0.1.0", path = "../wx-resource-macros" }
 serde_json = { version = "1.0.157", optional = true }
 tower = { version = "0.5.3", optional = true, default-features = false, features = ["util"] }
 
@@ -48,7 +37,7 @@ tower = { version = "0.5.3", features = ["util"] }
 utoipa = { version = "6.0.0", features = ["uuid"] }
 uuid = { version = "1.29.3", features = ["serde"] }
 validator = { version = "0.20.0", features = ["derive"] }
-wx-api = { path = "../wx-api", default-features = false, features = ["mcp", "test-util"] }
+wx-api = { version = "0.2.0", path = "../wx-api", default-features = false, features = ["mcp", "test-util"] }
 
 [[test]]
 name = "contract"

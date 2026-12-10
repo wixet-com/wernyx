@@ -1,6 +1,6 @@
 # wx-resource
 
-Resource conventions on top of [`wx-api`](../wx-api): one definition for a REST operation and its MCP tool.
+Resource conventions on top of [`wx-api`](../wx-api/README.md): one definition for a REST operation and its MCP tool.
 
 `wx-api` provides the mechanisms every API needs (configuration, authentication, MCP authorization, errors, pagination, observability) and does not impose how resources are built. Most resources of the APIs built on it are pure CRUD owned by the user, and agents should reach the same operations through MCP, so each operation would otherwise be written twice. This crate holds the conventions that remove that repetition. They are one way of building an API, not the only one, which is why they are not in `wx-api` (its decision 0010): the core stays generic, and these conventions can change without breaking applications that do not use them.
 
@@ -21,19 +21,19 @@ The keyset specification of listings and the router state went into `wx-api` ins
 
 ## Use
 
-`wx-resource` is a sibling repository of `wx-api` and `wx-api-example`:
+`wx-resource` and `wx-api` live in the same repository; an application takes both from the same commit (see "Versioning" in `wx-api`'s README):
 
 ```toml
 [dependencies]
-wx-api = { path = "../wx-api", features = ["mcp"] }
-wx-resource = { path = "../wx-resource" }
+wx-api = { git = "https://github.com/wixet-com/wixet-api", rev = "…", features = ["mcp"] }
+wx-resource = { git = "https://github.com/wixet-com/wixet-api", rev = "…" }
 schemars = { version = "1.2.3", features = ["uuid1"] }  # JSON schemas of tool input and output
 utoipa = "6.0.0"                                         # used by the generated handlers
 ```
 
 ## Development
 
-Run `just hooks` once after cloning (authorship policy, see `CONTRIBUTING.md`). `just check`, `just docs`, `just msrv` and `just deny` validate the crate; after a public change, also run `just check` in `../wx-api-example`, which uses it. GitHub Actions (`.github/workflows/ci.yml`) runs the same checks and `just authorship`, with wx-api checked out next to this repository; if wx-api is private, create a `WX_API_TOKEN` secret with read access to it, and select its branch or tag with the `WX_API_REF` variable.
+It is developed in the repository's workspace together with `wx-api` (see the repository's `README.md` and `AGENTS.md`): `just check`, `just docs wx-resource`, `just msrv` and `just deny` validate it, and `just release-check wx-resource` before tagging `wx-resource-v<version>`. After a public change, also run the checks of `wixet-starter`, whose template and reference application use it.
 
 ## Versioning
 

@@ -1,6 +1,6 @@
 # 0010 — Resource conventions live outside the core, in `wx-resource`
 
-- **Status:** accepted
+- **Status:** accepted; the repository layout ("in its own repository") is superseded by [0019](0019-libraries-in-one-workspace-applications-in-the-starter.md)
 - **Date:** 2026-12-05
 - **Affected guides:** [application structure](../application-structure.md), [MCP](../mcp.md)
 

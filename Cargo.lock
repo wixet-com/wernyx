@@ -3592,6 +3592,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "wx-resource"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "utoipa",
+ "uuid",
+ "validator",
+ "wx-api",
+ "wx-resource-macros",
+]
+
+[[package]]
+name = "wx-resource-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "x509-cert"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

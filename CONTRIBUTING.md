@@ -2,7 +2,7 @@
 
 ## Language
 
-Everything in the repository is written in English: code, comments, messages, documentation and markdown. So are commit messages, pull requests, issues and review comments. Test data may be in another language when the text itself is what is tested (Unicode, normalization). The decision is in [`docs/decisions/0003-english-texts.md`](docs/decisions/0003-english-texts.md).
+Everything in the repository is written in English: code, comments, messages, documentation and markdown. So are commit messages, pull requests, issues and review comments. Test data may be in another language when the text itself is what is tested (Unicode, normalization). The decision is in [`crates/wx-api/docs/decisions/0003-english-texts.md`](crates/wx-api/docs/decisions/0003-english-texts.md).
 
 ## Authorship and responsibility
 

@@ -4,8 +4,8 @@
 
 ```toml
 [dev-dependencies]
-wx-resource = { path = "../wx-resource", features = ["test-util"] }
-wx-api = { path = "../wx-api", features = ["mcp", "test-util"] }
+wx-resource = { git = "https://github.com/wixet-com/wixet-api", rev = "…", features = ["test-util"] }
+wx-api = { git = "https://github.com/wixet-com/wixet-api", rev = "…", features = ["mcp", "test-util"] }
 ```
 
 ```rust,ignore
