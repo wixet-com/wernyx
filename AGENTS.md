@@ -1,4 +1,4 @@
-# Guidelines for the stack's Rust libraries
+# Guidelines for Wernyx, the stack's Rust libraries
 
 This repository holds the reusable Rust libraries for Axum backends, in one Cargo workspace:
 

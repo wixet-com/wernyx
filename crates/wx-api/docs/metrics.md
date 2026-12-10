@@ -194,7 +194,7 @@ Enable the `test-util` feature only in the development dependencies:
 
 ```toml
 [dev-dependencies]
-wx-api = { git = "https://github.com/wixet-com/wixet-api", rev = "…", default-features = false, features = ["test-util"] }
+wx-api = { git = "https://github.com/wixet-com/wernyx", rev = "…", default-features = false, features = ["test-util"] }
 ```
 
 [`metrics::testing::TestMetrics`](crate::metrics::testing::TestMetrics) creates a local in-memory provider without touching the global one, so tests run in parallel. Each new metric is tested in the case that records it **and** in one that must not record it:

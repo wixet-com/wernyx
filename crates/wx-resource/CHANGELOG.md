@@ -10,7 +10,7 @@ Will be released as 0.1.0.
 
 ### Changed
 
-- `wx-resource` moves into the `wx-api` repository, in one Cargo workspace (`crates/wx-resource`), with its history (`wx-api`'s decision 0019). An application takes both crates from git at the same `tag` or `rev`.
+- `wx-resource` moves into the Wernyx repository (`wixet-com/wernyx`, with `wx-api`), in one Cargo workspace (`crates/wx-resource`), with its history (`wx-api`'s decision 0019). An application takes both crates from git at the same `tag` or `rev`.
 
 ### Added
 

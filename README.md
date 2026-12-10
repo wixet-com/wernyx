@@ -1,6 +1,6 @@
-# wixet-api
+# Wernyx
 
-The Rust libraries of the Wixet stack for Axum backends, in one Cargo workspace:
+Wernyx is the Rust libraries of the Wixet stack for Axum backends, in one Cargo workspace. Its crates keep the short `wx` prefix:
 
 | Crate | What it is | Guides |
 |---|---|---|
@@ -17,8 +17,8 @@ The crates are not on crates.io yet. Take both from this repository at **the sam
 
 ```toml
 [dependencies]
-wx-api = { git = "https://github.com/wixet-com/wixet-api", tag = "wx-api-v0.2.0", features = ["auth-better-auth-jwt", "mcp"] }
-wx-resource = { git = "https://github.com/wixet-com/wixet-api", tag = "wx-api-v0.2.0" }
+wx-api = { git = "https://github.com/wixet-com/wernyx", tag = "wx-api-v0.2.0", features = ["auth-better-auth-jwt", "mcp"] }
+wx-resource = { git = "https://github.com/wixet-com/wernyx", tag = "wx-api-v0.2.0" }
 ```
 
 `wx-resource` depends on `wx-api` inside this workspace: from two different commits, cargo would build two copies of `wx-api` whose types do not match.

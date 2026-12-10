@@ -201,7 +201,7 @@ pub(crate) fn register_pool_metrics(meter: &Meter, pool: &Pool) {
 ///
 /// ```toml
 /// [dev-dependencies]
-/// wx-api = { git = "https://github.com/wixet-com/wixet-api", rev = "…", default-features = false, features = ["test-util"] }
+/// wx-api = { git = "https://github.com/wixet-com/wernyx", rev = "…", default-features = false, features = ["test-util"] }
 /// ```
 ///
 /// Each [`TestMetrics`](testing::TestMetrics) is independent and does not touch the global

@@ -25,8 +25,8 @@ The keyset specification of listings and the router state went into `wx-api` ins
 
 ```toml
 [dependencies]
-wx-api = { git = "https://github.com/wixet-com/wixet-api", rev = "…", features = ["mcp"] }
-wx-resource = { git = "https://github.com/wixet-com/wixet-api", rev = "…" }
+wx-api = { git = "https://github.com/wixet-com/wernyx", rev = "…", features = ["mcp"] }
+wx-resource = { git = "https://github.com/wixet-com/wernyx", rev = "…" }
 schemars = { version = "1.2.3", features = ["uuid1"] }  # JSON schemas of tool input and output
 utoipa = "6.0.0"                                         # used by the generated handlers
 ```
