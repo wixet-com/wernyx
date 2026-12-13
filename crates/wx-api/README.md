@@ -35,7 +35,7 @@ The default features are empty. A service that declares `.auth()` must select a 
 | `otel` | OpenTelemetry SDK: metrics (OTLP or CloudWatch EMF) and, with `OTEL_TRACES_EXPORTER=otlp`, OTLP traces |
 | `mcp` | MCP server at `/mcp` with OAuth authorization, read tools and write tools behind their own scope; requires a compiled JWT verifier |
 
-Features only add capabilities. `run` uses Lambda when `AWS_LAMBDA_RUNTIME_API` exists (or `WX_RUNTIME=lambda`) and the HTTP server otherwise (or with `WX_RUNTIME=http`). The reference application (`reference/backend` in [`wixet-starter`](https://github.com/wixet-com/wixet-starter)) keeps those features and forwards them to the library. To verify a JWT directly inside Lambda, combine `runtime-lambda` with the verifier feature. A custom provider implements `AuthenticationProvider` and is built in `build_app`; see the authentication guide.
+Features only add capabilities. `run` uses Lambda when `AWS_LAMBDA_RUNTIME_API` exists (or `WX_RUNTIME=lambda`) and the HTTP server otherwise (or with `WX_RUNTIME=http`). The reference application (`reference/backend` in [`wernyx-starter`](https://github.com/wixet-com/wernyx-starter)) keeps those features and forwards them to the library. To verify a JWT directly inside Lambda, combine `runtime-lambda` with the verifier feature. A custom provider implements `AuthenticationProvider` and is built in `build_app`; see the authentication guide.
 
 ## Configuration and validation
 
@@ -111,7 +111,7 @@ Each application pins the version and updates it when it wants to, reading the C
 
 `docs/`, `README.md`, `CHANGELOG.md`, `examples/` and `LICENSE` are included in the Cargo package. Rustdoc embeds the guides with `include_str!`; it does not need files from an application's repository. The docs.rs metadata enables all features to document the available interfaces.
 
-It has not been published on crates.io nor has documentation been deployed to docs.rs: applications take it from git, as above. A new application starts from the golden path in [`wixet-starter`](https://github.com/wixet-com/wixet-starter): its template, its reference application with every pattern, and the instructions for building an application. Each application's specific documentation must link to these guides without keeping copies. Do not log credentials, tokens, HMAC keys or full connection URLs.
+It has not been published on crates.io nor has documentation been deployed to docs.rs: applications take it from git, as above. A new application starts from the golden path in [`wernyx-starter`](https://github.com/wixet-com/wernyx-starter): its template, its reference application with every pattern, and the instructions for building an application. Each application's specific documentation must link to these guides without keeping copies. Do not log credentials, tokens, HMAC keys or full connection URLs.
 
 ## License
 

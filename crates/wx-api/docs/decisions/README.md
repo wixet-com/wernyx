@@ -26,4 +26,4 @@ Format: `NNNN-title.md`, numbered in order and in English. A record is not rewri
 | [0016 — Each error response lists its codes, and a `409` is declared once](0016-error-codes-in-the-contract.md) | Accepted |
 | [0017 — Responses are not stored by default](0017-responses-are-not-stored-by-default.md) | Accepted |
 | [0018 — A module's routes and tools are composed once](0018-module-endpoints-composed-once.md) | Accepted |
-| [0019 — The libraries share one workspace; applications live in `wixet-starter`](0019-libraries-in-one-workspace-applications-in-the-starter.md) | Accepted |
+| [0019 — The libraries share one workspace; applications live in `wernyx-starter`](0019-libraries-in-one-workspace-applications-in-the-starter.md) | Accepted |

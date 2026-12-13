@@ -11,7 +11,7 @@ Wernyx is the Rust libraries of the Wixet stack for Axum backends, in one Cargo 
 
 ## Build an application
 
-Start from [`wixet-starter`](https://github.com/wixet-com/wixet-starter): the template (a minimal working application), the reference application with every pattern, and the instructions for building an application, written for an agent. The Angular libraries are in [`wixet-angular`](https://github.com/wixet-com/wixet-angular).
+Start from [`wernyx-starter`](https://github.com/wixet-com/wernyx-starter): the template (a minimal working application), the reference application with every pattern, and the instructions for building an application, written for an agent. The Angular libraries are in [`wernyx-angular`](https://github.com/wixet-com/wernyx-angular).
 
 The crates are not on crates.io yet. Take both from this repository at **the same** tag or commit:
 

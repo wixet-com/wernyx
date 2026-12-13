@@ -120,4 +120,4 @@ Hand-written and generated operations compose in the same router and `Tools`.
 
 ## Testing
 
-Test the function directly for its logic, and the composed router and tools for the contract: the application's OpenAPI and `tools/list` snapshots (the reference application in `wixet-starter` keeps them in `contract/`) show any change in what is derived. `wx_api::mcp::testing` (feature `test-util`) calls the tools with `TOKEN` (read and write) or `READ_ONLY_TOKEN`.
+Test the function directly for its logic, and the composed router and tools for the contract: the application's OpenAPI and `tools/list` snapshots (the reference application in `wernyx-starter` keeps them in `contract/`) show any change in what is derived. `wx_api::mcp::testing` (feature `test-util`) calls the tools with `TOKEN` (read and write) or `READ_ONLY_TOKEN`.

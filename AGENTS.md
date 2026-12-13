@@ -5,7 +5,7 @@ This repository holds the reusable Rust libraries for Axum backends, in one Carg
 - `crates/wx-api` (Rust imports `wx_api`): the generic core: configuration and resources, authentication, validation, pagination, errors, MCP, observability and HTTP/Lambda execution. Its macros are in `crates/wx-api-macros`.
 - `crates/wx-resource` (`wx_resource`): resource conventions on top of `wx-api`: one definition for a REST operation and its MCP tool, generic CRUD use cases for resources owned by the user, and their contract tests. Its macros are in `crates/wx-resource-macros`.
 
-Applications are not here. The golden path for a new application (the template), the reference application with every pattern, and the instructions for building an application are in the separate `wixet-starter` repository, cloned next to this one (`../wixet-starter`). The application rules (modules, use cases, SQL, concrete pagination, owned entities) are in its `AGENTS.md`, not here.
+Applications are not here. The golden path for a new application (the template), the reference application with every pattern, and the instructions for building an application are in the separate `wernyx-starter` repository, cloned next to this one (`../wernyx-starter`). The application rules (modules, use cases, SQL, concrete pagination, owned entities) are in its `AGENTS.md`, not here.
 
 ## Authorship
 
@@ -21,7 +21,7 @@ Applications are not here. The golden path for a new application (the template),
 - The canonical source of each library's contracts is its `docs/` (`crates/wx-api/docs/`, `crates/wx-resource/docs/`), embedded in rustdoc in `wx_api::guides` and `wx_resource::guides`. A crate is packaged on its own: its documents do not depend on paths outside its directory, except links between the two libraries' guides. When changing a public API, update its rustdoc/guide and validate documentation, examples and packaging.
 - Design decisions between reasonable alternatives (security, compatibility, operation) are recorded in the `docs/decisions/` of the library they belong to before they are considered settled; see its `README.md`. Read the existing records before changing the behaviour they describe.
 - Every visible change (API, features, environment variables, HTTP, metrics, re-exported crates, MSRV) adds an entry under "Unreleased" in the library's `CHANGELOG.md`; if it is breaking according to the "Versioning" table in `crates/wx-api/README.md`, it is marked **(breaking)** with how to migrate. Public types that may grow are declared `#[non_exhaustive]`.
-- Validate with `just check`, `just features` and `just docs`; `just release-check <crate>` before tagging `<crate>-v<version>`. After a public change, also run the checks of `../wixet-starter` against this checkout (see its `AGENTS.md`).
+- Validate with `just check`, `just features` and `just docs`; `just release-check <crate>` before tagging `<crate>-v<version>`. After a public change, also run the checks of `../wernyx-starter` against this checkout (see its `AGENTS.md`).
 - Features are additive: none removes code or changes the behaviour of another. The runtime is chosen at startup (`WX_RUNTIME` or `AWS_LAMBDA_RUNTIME_API`), not with `cfg`. Provider selection by configuration is single and fails at startup if it is missing, invalid or not compiled; no fallback.
 
 ## wx-api
