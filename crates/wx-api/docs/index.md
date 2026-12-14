@@ -1,4 +1,4 @@
-# wx-api — Wixet API
+# wx-api — Wernyx core
 
 Reusable infrastructure for Axum APIs: HTTP/Lambda startup with graceful shutdown, structured traces, OpenTelemetry metrics and traces, CORS, authentication with a hydrated local user, validation, common errors, PostgreSQL connection, health and signed pagination. The Cargo package is called `wx-api` and is imported as `wx_api`.
 

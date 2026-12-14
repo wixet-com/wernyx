@@ -1,6 +1,6 @@
 # Wernyx
 
-Wernyx is the Rust libraries of the Wixet stack for Axum backends, in one Cargo workspace. Its crates keep the short `wx` prefix:
+Wernyx is a stack for applications with Rust (Axum) backends and Angular frontends. This repository holds its Rust libraries, in one Cargo workspace. Its crates keep the short `wx` prefix:
 
 | Crate | What it is | Guides |
 |---|---|---|
@@ -13,13 +13,15 @@ Wernyx is the Rust libraries of the Wixet stack for Axum backends, in one Cargo 
 
 Start from [`wernyx-starter`](https://github.com/wixet-com/wernyx-starter): the template (a minimal working application), the reference application with every pattern, and the instructions for building an application, written for an agent. The Angular libraries are in [`wernyx-angular`](https://github.com/wixet-com/wernyx-angular).
 
-The crates are not on crates.io yet. Take both from this repository at **the same** tag or commit:
+The crates are not on crates.io yet, and no release is tagged. Take both from this repository at **the same** commit:
 
 ```toml
 [dependencies]
-wx-api = { git = "https://github.com/wixet-com/wernyx", tag = "wx-api-v0.2.0", features = ["auth-better-auth-jwt", "mcp"] }
-wx-resource = { git = "https://github.com/wixet-com/wernyx", tag = "wx-api-v0.2.0" }
+wx-api = { git = "https://github.com/wixet-com/wernyx", rev = "<commit>", features = ["auth-better-auth-jwt", "mcp"] }
+wx-resource = { git = "https://github.com/wixet-com/wernyx", rev = "<commit>" }
 ```
+
+Once a release is tagged (`wx-api-v<version>`), `tag` can take the place of `rev`, again the same for both.
 
 `wx-resource` depends on `wx-api` inside this workspace: from two different commits, cargo would build two copies of `wx-api` whose types do not match.
 

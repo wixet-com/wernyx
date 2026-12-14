@@ -1,4 +1,4 @@
-# wx-api — Wixet API
+# wx-api — Wernyx core
 
 Internal reusable library for Axum backends. The Cargo package name is `wx-api`; in Rust it is imported as `wx_api`. It does not depend on an application's modules or on its Cornucopia-generated queries.
 
@@ -105,7 +105,7 @@ cargo-semver-checks only sees the shape of the Rust API. Changes in behaviour, e
 2. Run `just release-check wx-api`.
 3. Commit and tag with `git tag wx-api-vx.y.z`.
 
-Each application pins the version and updates it when it wants to, reading the CHANGELOG. Until the crates are published, it takes `wx-api` and `wx-resource` from this repository at **one** commit: the same `tag` or `rev` for both (`wx-api = { git = "https://github.com/wixet-com/wernyx", tag = "wx-api-v0.2.0" }`, and `wx-resource` with that same `tag`). With two different commits, cargo builds two copies of `wx-api` and the types of one do not match the other's.
+Each application pins the version and updates it when it wants to, reading the CHANGELOG. Until the crates are published, it takes `wx-api` and `wx-resource` from this repository at **one** commit: the same `rev` for both (`wx-api = { git = "https://github.com/wixet-com/wernyx", rev = "<commit>" }`, and `wx-resource` with that same `rev`), or the same `tag` once a release is tagged. With two different commits, cargo builds two copies of `wx-api` and the types of one do not match the other's.
 
 ## Documentation distribution
 
