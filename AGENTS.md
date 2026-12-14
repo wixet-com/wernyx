@@ -2,8 +2,8 @@
 
 This repository holds the reusable Rust libraries for Axum backends, in one Cargo workspace:
 
-- `crates/wx-api` (Rust imports `wx_api`): the generic core: configuration and resources, authentication, validation, pagination, errors, MCP, observability and HTTP/Lambda execution. Its macros are in `crates/wx-api-macros`.
-- `crates/wx-resource` (`wx_resource`): resource conventions on top of `wx-api`: one definition for a REST operation and its MCP tool, generic CRUD use cases for resources owned by the user, and their contract tests. Its macros are in `crates/wx-resource-macros`.
+- `crates/wernyx` (imported as `wernyx`): the generic core: configuration and resources, authentication, validation, pagination, errors, MCP, observability and HTTP/Lambda execution. Its macros are in `crates/wernyx-macros`.
+- `crates/wernyx-resource` (imported as `wernyx_resource`): resource conventions on top of `wernyx`: one definition for a REST operation and its MCP tool, generic CRUD use cases for resources owned by the user, and their contract tests. Its macros are in `crates/wernyx-resource-macros`.
 
 Applications are not here. The golden path for a new application (the template), the reference application with every pattern, and the instructions for building an application are in the separate `wernyx-starter` repository, cloned next to this one (`../wernyx-starter`). The application rules (modules, use cases, SQL, concrete pagination, owned entities) are in its `AGENTS.md`, not here.
 
@@ -17,34 +17,34 @@ Applications are not here. The golden path for a new application (the template),
 ## Contracts, documentation and versions
 
 - Everything in the repository is written in English, code and markdown/guides alike: comments (`//`, rustdoc, TOML, `justfile`, hooks), log messages, error texts, the `message` of HTTP responses, metric descriptions, test texts, the guides in each crate's `docs/` and the markdown files. Commit messages, pull requests, issues and review comments are in English too. Test data may be in another language when the text is what is tested (Unicode, normalization). Answering the programmer in another language in a conversation is fine; what is written to the repository or GitHub is English.
-- Each library is released on its own: its version is in its `Cargo.toml` (its macros crate has the same one), its changes in its `CHANGELOG.md` and its tags are `<crate>-v<version>` (`wx-api-v0.2.0`, `wx-resource-v0.1.0`). The workspace shares the edition, the MSRV and the license.
-- The canonical source of each library's contracts is its `docs/` (`crates/wx-api/docs/`, `crates/wx-resource/docs/`), embedded in rustdoc in `wx_api::guides` and `wx_resource::guides`. A crate is packaged on its own: its documents do not depend on paths outside its directory, except links between the two libraries' guides. When changing a public API, update its rustdoc/guide and validate documentation, examples and packaging.
+- Each library is released on its own: its version is in its `Cargo.toml` (its macros crate has the same one), its changes in its `CHANGELOG.md` and its tags are `<crate>-v<version>` (`wernyx-v0.2.0`, `wernyx-resource-v0.1.0`). The workspace shares the edition, the MSRV and the license.
+- The canonical source of each library's contracts is its `docs/` (`crates/wernyx/docs/`, `crates/wernyx-resource/docs/`), embedded in rustdoc in `wernyx::guides` and `wernyx_resource::guides`. A crate is packaged on its own: its documents do not depend on paths outside its directory, except links between the two libraries' guides. When changing a public API, update its rustdoc/guide and validate documentation, examples and packaging.
 - Design decisions between reasonable alternatives (security, compatibility, operation) are recorded in the `docs/decisions/` of the library they belong to before they are considered settled; see its `README.md`. Read the existing records before changing the behaviour they describe.
-- Every visible change (API, features, environment variables, HTTP, metrics, re-exported crates, MSRV) adds an entry under "Unreleased" in the library's `CHANGELOG.md`; if it is breaking according to the "Versioning" table in `crates/wx-api/README.md`, it is marked **(breaking)** with how to migrate. Public types that may grow are declared `#[non_exhaustive]`.
+- Every visible change (API, features, environment variables, HTTP, metrics, re-exported crates, MSRV) adds an entry under "Unreleased" in the library's `CHANGELOG.md`; if it is breaking according to the "Versioning" table in `crates/wernyx/README.md`, it is marked **(breaking)** with how to migrate. Public types that may grow are declared `#[non_exhaustive]`.
 - Validate with `just check`, `just features` and `just docs`; `just release-check <crate>` before tagging `<crate>-v<version>`. After a public change, also run the checks of `../wernyx-starter` against this checkout (see its `AGENTS.md`).
-- Features are additive: none removes code or changes the behaviour of another. The runtime is chosen at startup (`WX_RUNTIME` or `AWS_LAMBDA_RUNTIME_API`), not with `cfg`. Provider selection by configuration is single and fails at startup if it is missing, invalid or not compiled; no fallback.
+- Features are additive: none removes code or changes the behaviour of another. The runtime is chosen at startup (`WERNYX_RUNTIME` or `AWS_LAMBDA_RUNTIME_API`), not with `cfg`. Provider selection by configuration is single and fails at startup if it is missing, invalid or not compiled; no fallback.
 
-## wx-api
+## wernyx
 
 ### Library boundaries
 
 - Do not depend on any application: not on its binary, `modules`, `bootstrap`, entities, SQL or the crate generated by Cornucopia. The core prepares common configuration and resources, generic authentication, MCP and HTTP/Lambda execution; each application provides models, use cases, repositories, queries, authorization and the user resolver.
-- Composition is declared in the application's `main` (`wx_api::run(Components::new()…, build_app)`) and checked at compile time. Do not add a dynamic service registry, per-request lookups or `Extension` for infrastructure.
+- Composition is declared in the application's `main` (`wernyx::run(Components::new()…, build_app)`) and checked at compile time. Do not add a dynamic service registry, per-request lookups or `Extension` for infrastructure.
 - Configuration from code goes through `Components::*_with`; never `std::env::set_var`/`remove_var`. The core installs the single global `tracing` subscriber; applications add layers with `Components::tracing_layer`.
-- Crates whose types appear in the public API are re-exported from `crates/wx-api/src/lib.rs` (`pub use <crate>;`). Bumping their major version (or the minor in `0.x`) is a breaking change.
-- Resource conventions (CRUD use cases, owner scopes, one definition for a REST operation and its MCP tool) belong in `wx-resource`, not in `wx-api` (`crates/wx-api/docs/decisions/0010-resource-conventions-outside-the-core.md`). Add a feature to `wx-api` only if an application that writes every handler by hand would also want it; `wx-resource` uses only the public API.
-- Procedural macros live in `crates/wx-api-macros` and are only used through their `wx_api` re-exports, which carry the documentation and the doctests. It has the version of `wx-api`; generated code must not need dependencies the application does not already declare.
+- Crates whose types appear in the public API are re-exported from `crates/wernyx/src/lib.rs` (`pub use <crate>;`). Bumping their major version (or the minor in `0.x`) is a breaking change.
+- Resource conventions (CRUD use cases, owner scopes, one definition for a REST operation and its MCP tool) belong in `wernyx-resource`, not in `wernyx` (`crates/wernyx/docs/decisions/0010-resource-conventions-outside-the-core.md`). Add a feature to `wernyx` only if an application that writes every handler by hand would also want it; `wernyx-resource` uses only the public API.
+- Procedural macros live in `crates/wernyx-macros` and are only used through their `wernyx` re-exports, which carry the documentation and the doctests. It has the version of `wernyx`; generated code must not need dependencies the application does not already declare.
 
 ### Observability, CORS and metrics
 
 - Do not record headers, tokens, query strings, bodies or personal data in traces or metrics. Metric attributes have bounded cardinality: enums or closed categories, never UUIDs, emails, resource IDs, concrete paths or received values.
-- OpenTelemetry traces export the `tracing` spans: their fields follow the rules for logs. Each new core span or attribute is documented in `crates/wx-api/docs/traces.md`.
-- Use the `opentelemetry` version that the crate re-exports. Each new metric is documented in `crates/wx-api/docs/metrics.md` and in the CHANGELOG (renaming it is breaking), and is tested with `metrics::testing::TestMetrics`.
+- OpenTelemetry traces export the `tracing` spans: their fields follow the rules for logs. Each new core span or attribute is documented in `crates/wernyx/docs/traces.md`.
+- Use the `opentelemetry` version that the crate re-exports. Each new metric is documented in `crates/wernyx/docs/metrics.md` and in the CHANGELOG (renaming it is breaking), and is tested with `metrics::testing::TestMetrics`.
 - CORS is only configured with `CORS_ALLOWED_ORIGINS` (exact origins, without `*` or browser credentials). CORS is not authorization.
 
 ### Errors
 
-- Errors originating in the core are defined with `thiserror` (`wx_api::Error`, `ConfigError`, `TransactionError`); the application's technical errors travel as `anyhow::Error`. The boundary responds `503 service_unavailable` if the cause is an unavailable PostgreSQL and `500` otherwise, without PostgreSQL `DETAIL`/`HINT` or internal details in the response or the logs.
+- Errors originating in the core are defined with `thiserror` (`wernyx::Error`, `ConfigError`, `TransactionError`); the application's technical errors travel as `anyhow::Error`. The boundary responds `503 service_unavailable` if the cause is an unavailable PostgreSQL and `500` otherwise, without PostgreSQL `DETAIL`/`HINT` or internal details in the response or the logs.
 - Keep `401`, `403`, `500` and `503` distinct and without sensitive details.
 
 ### Authentication
@@ -54,29 +54,29 @@ Applications are not here. The golden path for a new application (the template),
 - The JWT verifier (`auth::providers::jwt`) accepts a single algorithm fixed by configuration: EdDSA/Ed25519, RS256 (RSA from 2048 to 8192 bits) or ES256 (P-256). Better Auth is its EdDSA preset and Cognito its RS256 preset with `client_id` (access) or `aud` (ID) and an exact `token_use`. It checks issuer, audience, signature and required claims, with a JWKS from a configured URL, HTTPS except loopback and bounded limits/cache/refresh. Require the key type of the configured algorithm; do not try alternatives or accept the token's algorithm, `none` or HS*. Adding another algorithm or preset requires agreeing on it and updating this rule. Never use URLs from the token to download keys.
 - On AWS, the API always verifies the token, also in Lambda: do not reintroduce a provider that trusts the API Gateway context or client identity headers.
 - Do not log tokens, secrets or credential headers.
-- The OpenAPI `security` of an operation comes from its handler's signature (`#[wx_api::endpoint]`: `CurrentUser` required, `OptionalUser` optional, neither public); do not add a way to declare it by hand.
+- The OpenAPI `security` of an operation comes from its handler's signature (`#[wernyx::endpoint]`: `CurrentUser` required, `OptionalUser` optional, neither public); do not add a way to declare it by hand.
 
 ### MCP
 
 - MCP authorization lives here and is not delegated to applications: `401` challenge with `resource_metadata` and `scope`, resource metadata (RFC 9728), `MCP_RESOURCE_URL` audience (RFC 8707) different from `AUTH_AUDIENCE`, `typ: at+jwt`, `403 insufficient_scope`, `Host`/`Origin` validation and local user resolved with the same resolver as the API.
-- The tool always receives the authenticated user; it is never taken from the arguments. Read tools are `Tool::read_only` (`mcp:read`); write tools are `Tool::write`, need `mcp:write` as well, are annotated destructive and not idempotent unless `.additive()`/`.idempotent()` is true, and call the same use cases as REST. The dispatch refuses a write tool without `mcp:write`; keep that check. Do not expose account deletion or bulk irreversible operations as tools (`crates/wx-api/docs/decisions/0011-mcp-write-tools.md`).
-- Read and maintain `crates/wx-api/docs/mcp.md` when changing the MCP server.
+- The tool always receives the authenticated user; it is never taken from the arguments. Read tools are `Tool::read_only` (`mcp:read`); write tools are `Tool::write`, need `mcp:write` as well, are annotated destructive and not idempotent unless `.additive()`/`.idempotent()` is true, and call the same use cases as REST. The dispatch refuses a write tool without `mcp:write`; keep that check. Do not expose account deletion or bulk irreversible operations as tools (`crates/wernyx/docs/decisions/0011-mcp-write-tools.md`).
+- Read and maintain `crates/wernyx/docs/mcp.md` when changing the MCP server.
 
-## wx-resource
+## wernyx-resource
 
 ### Boundaries
 
-- Use only `wx-api`'s public API: no `wx_api::__private`, no copies of its internals. A need that an application writing every handler by hand would also have goes into `wx-api`, with its own decision record there (`crates/wx-api/docs/decisions/0010-resource-conventions-outside-the-core.md`).
-- Do not depend on any application. Generated code refers only to `::wx_api`, `::wx_resource` and `utoipa`, which an application declares (serde through `wx_resource::__private`); it never needs another dependency.
-- What `wx-api` checks (security from the signature, inferred error responses, unique `operationId`s, tool rules at startup) is reused through its macros and types, not reimplemented.
+- Use only `wernyx`'s public API: no `wernyx::__private`, no copies of its internals. A need that an application writing every handler by hand would also have goes into `wernyx`, with its own decision record there (`crates/wernyx/docs/decisions/0010-resource-conventions-outside-the-core.md`).
+- Do not depend on any application. Generated code refers only to `::wernyx`, `::wernyx_resource` and `utoipa`, which an application declares (serde through `wernyx_resource::__private`); it never needs another dependency.
+- What `wernyx` checks (security from the signature, inferred error responses, unique `operationId`s, tool rules at startup) is reused through its macros and types, not reimplemented.
 - Everything is optional: generated and hand-written handlers and tools must compose in the same router and `Tools`.
-- Procedural macros live in `crates/wx-resource-macros`, with the version of `wx-resource`, and are only used through their `wx_resource` re-exports, which carry the documentation and the doctests.
+- Procedural macros live in `crates/wernyx-resource-macros`, with the version of `wernyx-resource`, and are only used through their `wernyx_resource` re-exports, which carry the documentation and the doctests.
 
 ### Operations
 
-- An operation is an `async fn (state, user: Arc<User>[, path parameters][, input]) -> Result<Output, ApplicationError>`; path parameters are arguments named after the route's segments (decision 0002); `#[wx_resource::operation]` generates `handler` and `tool`. Derive from HTTP semantics before adding an argument; when a value cannot be derived, the argument says it once.
-- Exposure is opt-in per channel: never generate a tool without `mcp`. Write tools follow `wx-api`'s MCP rules (`mcp:write`, cautious annotations, no account deletion or bulk irreversible operations).
-- MCP input types keep `deny_unknown_fields` at every level; do not merge inputs with `#[serde(flatten)]`. Generated input types derive through `::wx_resource::__private::serde` and `::wx_api::schemars`, and implement `::wx_api::validator::Validate` by hand.
+- An operation is an `async fn (state, user: Arc<User>[, path parameters][, input]) -> Result<Output, ApplicationError>`; path parameters are arguments named after the route's segments (decision 0002); `#[wernyx_resource::operation]` generates `handler` and `tool`. Derive from HTTP semantics before adding an argument; when a value cannot be derived, the argument says it once.
+- Exposure is opt-in per channel: never generate a tool without `mcp`. Write tools follow `wernyx`'s MCP rules (`mcp:write`, cautious annotations, no account deletion or bulk irreversible operations).
+- MCP input types keep `deny_unknown_fields` at every level; do not merge inputs with `#[serde(flatten)]`. Generated input types derive through `::wernyx_resource::__private::serde` and `::wernyx::schemars`, and implement `::wernyx::validator::Validate` by hand.
 - Misuse is a compile error with the reason and the fix, tested in the macro crate's unit tests.
 
 ### CRUD
@@ -88,6 +88,6 @@ Applications are not here. The golden path for a new application (the template),
 
 ### Contract tests
 
-- `testing::OwnedResource` discovers operations from the OpenAPI and tools from `tools/list`; do not make it take a list of operations (decision 0004). Each new check comes with a case in `crates/wx-resource/tests/contract.rs` where a broken resource fails it.
+- `testing::OwnedResource` discovers operations from the OpenAPI and tools from `tools/list`; do not make it take a list of operations (decision 0004). Each new check comes with a case in `crates/wernyx-resource/tests/contract.rs` where a broken resource fails it.
 - Making a check stricter goes in the CHANGELOG (it can fail applications' tests); weakening or removing one needs a decision record.
-- Changing what an operation derives (input source, default status, tool kind or name) is **(breaking)** in wx-resource's CHANGELOG, with how to migrate.
+- Changing what an operation derives (input source, default status, tool kind or name) is **(breaking)** in wernyx-resource's CHANGELOG, with how to migrate.

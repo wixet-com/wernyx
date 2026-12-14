@@ -1,0 +1,18 @@
+[package]
+name = "wernyx-macros"
+version = "0.2.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Procedural macros of the wernyx crate; use them through its re-exports (`wernyx::endpoint`, …)"
+license.workspace = true
+repository.workspace = true
+publish = false
+include = ["Cargo.toml", "LICENSE", "src/**"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = { version = "3.0.10", default-features = false, features = ["clone-impls", "derive", "full", "parsing", "printing", "proc-macro"] }

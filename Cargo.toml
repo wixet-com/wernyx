@@ -1,7 +1,7 @@
 [workspace]
 # The libraries of the stack. Each crate and its macros crate share a version: the exact `=`
-# requirement on the macros makes cargo reject a mismatch. wx-resource builds only on wx-api's
-# public API (crates/wx-api/docs/decisions/0010-resource-conventions-outside-the-core.md).
+# requirement on the macros makes cargo reject a mismatch. wernyx-resource builds only on wernyx's
+# public API (crates/wernyx/docs/decisions/0010-resource-conventions-outside-the-core.md).
 members = ["crates/*"]
 resolver = "3"
 

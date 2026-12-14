@@ -14,8 +14,8 @@
 
 Wernyx is a stack for applications with Rust (Axum) backends and Angular frontends. This repository holds its Rust libraries, in one Cargo workspace:
 
-- [`wx-api`](crates/wx-api/README.md): the core: configuration, authentication, validation, pagination, errors, an OAuth-protected MCP server, observability and HTTP/Lambda execution.
-- [`wx-resource`](crates/wx-resource/README.md): optional conventions on top of it: one declaration for a REST operation and its MCP tool, and CRUD of resources owned by the user.
+- [`wernyx`](crates/wernyx/README.md): the core: configuration, authentication, validation, pagination, errors, an OAuth-protected MCP server, observability and HTTP/Lambda execution.
+- [`wernyx-resource`](crates/wernyx-resource/README.md): optional conventions on top of it: one declaration for a REST operation and its MCP tool, and CRUD of resources owned by the user.
 
 ## Build an application
 
@@ -25,13 +25,13 @@ The crates are not on crates.io yet, and no release is tagged. Take both from th
 
 ```toml
 [dependencies]
-wx-api = { git = "https://github.com/wixet-com/wernyx", rev = "<commit>", features = ["auth-better-auth-jwt", "mcp"] }
-wx-resource = { git = "https://github.com/wixet-com/wernyx", rev = "<commit>" }
+wernyx = { git = "https://github.com/wixet-com/wernyx", rev = "<commit>", features = ["auth-better-auth-jwt", "mcp"] }
+wernyx-resource = { git = "https://github.com/wixet-com/wernyx", rev = "<commit>" }
 ```
 
-Once releases are tagged, both dependencies can use one tag instead of `rev` (for example `tag = "wx-api-v0.2.0"` on both lines): the `wx-resource` you get is the one in that commit.
+Once releases are tagged, both dependencies can use one tag instead of `rev` (for example `tag = "wernyx-v0.2.0"` on both lines): the `wernyx-resource` you get is the one in that commit.
 
-`wx-resource` depends on `wx-api` inside this workspace: from two different commits, cargo would build two copies of `wx-api` whose types do not match.
+`wernyx-resource` depends on `wernyx` inside this workspace: from two different commits, cargo would build two copies of `wernyx` whose types do not match.
 
 ## Development
 
@@ -42,10 +42,10 @@ just check                  # formatting, clippy and tests of every crate
 just features               # every feature combination of each library (cargo-hack)
 just docs                   # rustdoc and packaging of each library
 just test-postgres 55419    # tests against a disposable PostgreSQL 18
-just release-check wx-api   # everything, before tagging wx-api-v<version>
+just release-check wernyx   # everything, before tagging wernyx-v<version>
 ```
 
-Each library has its own version, `CHANGELOG.md`, decision log (`docs/decisions/`) and tags (`wx-api-v*`, `wx-resource-v*`). The rules for working here are in [AGENTS.md](AGENTS.md); why the repository is laid out this way, in [decision 0019](crates/wx-api/docs/decisions/0019-libraries-in-one-workspace-applications-in-the-starter.md).
+Each library has its own version, `CHANGELOG.md`, decision log (`docs/decisions/`) and tags (`wernyx-v*`, `wernyx-resource-v*`). The rules for working here are in [AGENTS.md](AGENTS.md); why the repository is laid out this way, in [decision 0019](crates/wernyx/docs/decisions/0019-libraries-in-one-workspace-applications-in-the-starter.md).
 
 ## License
 

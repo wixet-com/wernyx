@@ -9,7 +9,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 msrv := `sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml`
 
 # The libraries that are released and tagged; each one has a macros crate with its version.
-libraries := "wx-api wx-resource"
+libraries := "wernyx wernyx-resource"
 
 default:
     @just --list
@@ -69,19 +69,22 @@ docs crate="":
     done
 
 # Public API of a library against its previous version (by default, its latest <crate>-v* tag).
-semver crate="wx-api" baseline="":
+semver crate="wernyx" baseline="":
     #!/usr/bin/env bash
     set -euo pipefail
     baseline="{{baseline}}"
     [ -n "$baseline" ] || baseline=$(git describe --tags --match '{{crate}}-v*' --abbrev=0 2>/dev/null || true)
-    [ -n "$baseline" ] || { echo "No {{crate}}-v* tag: tag the previous version or use 'just semver {{crate}} <commit>'"; exit 1; }
+    if [ -z "$baseline" ]; then
+        echo "No {{crate}}-v* tag: this is its first release, so there is no public API to compare against (or use 'just semver {{crate}} <commit>')"
+        exit 0
+    fi
     cargo semver-checks -p {{crate}} --baseline-rev "$baseline"
 
 # Ignored tests against a disposable PostgreSQL 18 in Docker, removed when done.
 test-postgres port="55418":
     #!/usr/bin/env bash
     set -euo pipefail
-    name="wx-api-pg18-$$"
+    name="wernyx-pg18-$$"
     docker run -d --rm --name "$name" -e POSTGRES_PASSWORD=postgres -p "127.0.0.1:{{port}}:5432" postgres:18 > /dev/null
     trap 'docker stop "$name" > /dev/null' EXIT
     # The image starts a temporary server for initdb: wait for the second "ready".

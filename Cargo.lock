@@ -3405,6 +3405,84 @@ dependencies = [
 ]
 
 [[package]]
+name = "wernyx"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "axum-valid",
+ "base64 0.23.1",
+ "deadpool-postgres",
+ "hmac",
+ "jsonwebtoken",
+ "lambda_http",
+ "mime",
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
+ "pastey",
+ "reqwest",
+ "rmcp",
+ "rustls",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "serde_urlencoded",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-postgres-rustls",
+ "tower",
+ "tower-http 0.7.1",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
+ "url",
+ "utoipa",
+ "utoipa-axum",
+ "uuid",
+ "validator",
+ "webpki-roots",
+ "wernyx-macros",
+]
+
+[[package]]
+name = "wernyx-macros"
+version = "0.2.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "wernyx-resource"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "utoipa",
+ "uuid",
+ "validator",
+ "wernyx",
+ "wernyx-resource-macros",
+]
+
+[[package]]
+name = "wernyx-resource-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "whoami"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3537,84 +3615,6 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
-
-[[package]]
-name = "wx-api"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "axum",
- "axum-valid",
- "base64 0.23.1",
- "deadpool-postgres",
- "hmac",
- "jsonwebtoken",
- "lambda_http",
- "mime",
- "opentelemetry",
- "opentelemetry-otlp",
- "opentelemetry_sdk",
- "pastey",
- "reqwest",
- "rmcp",
- "rustls",
- "schemars",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "serde_urlencoded",
- "sha2",
- "thiserror",
- "tokio",
- "tokio-postgres",
- "tokio-postgres-rustls",
- "tower",
- "tower-http 0.7.1",
- "tracing",
- "tracing-opentelemetry",
- "tracing-subscriber",
- "url",
- "utoipa",
- "utoipa-axum",
- "uuid",
- "validator",
- "webpki-roots",
- "wx-api-macros",
-]
-
-[[package]]
-name = "wx-api-macros"
-version = "0.2.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
-name = "wx-resource"
-version = "0.1.0"
-dependencies = [
- "schemars",
- "serde",
- "serde_json",
- "tokio",
- "tower",
- "utoipa",
- "uuid",
- "validator",
- "wx-api",
- "wx-resource-macros",
-]
-
-[[package]]
-name = "wx-resource-macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
 
 [[package]]
 name = "x509-cert"
