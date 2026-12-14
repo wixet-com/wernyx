@@ -160,7 +160,7 @@ pub trait AuthenticatedUser: Clone + Send + Sync + 'static {
 /// `Ok(None)` only if there is no credential; an invalid credential is
 /// [`ApiError::Unauthorized`] and a dependency failure is
 /// [`ApiError::AuthenticationUnavailable`]. The bundled ones are in [`providers`]; for your
-/// own, see «Custom provider» in [`guides::authentication`](crate::guides::authentication).
+/// own, see "Custom provider" in [`guides::authentication`](crate::guides::authentication).
 pub trait AuthenticationProvider: Send + Sync + 'static {
     fn authenticate(
         &self,

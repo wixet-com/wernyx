@@ -1,6 +1,6 @@
 # wx-api — Wernyx core
 
-Internal reusable library for Axum backends. The Cargo package name is `wx-api`; in Rust it is imported as `wx_api`. It does not depend on an application's modules or on its Cornucopia-generated queries.
+Reusable library for Axum backends, the core of [Wernyx](../../README.md). The Cargo package name is `wx-api`; in Rust it is imported as `wx_api`. It does not depend on any application's modules or generated SQL code.
 
 ## Responsibilities
 
@@ -34,6 +34,7 @@ The default features are empty. A service that declares `.auth()` must select a 
 | `runtime-lambda` | Adds the Lambda runtime; the HTTP server is still available and the runtime is chosen at startup |
 | `otel` | OpenTelemetry SDK: metrics (OTLP or CloudWatch EMF) and, with `OTEL_TRACES_EXPORTER=otlp`, OTLP traces |
 | `mcp` | MCP server at `/mcp` with OAuth authorization, read tools and write tools behind their own scope; requires a compiled JWT verifier |
+| `test-util` | Utilities for application tests (`metrics::testing`, `auth::testing` and, with `mcp`, `mcp::testing`); only in `[dev-dependencies]` |
 
 Features only add capabilities. `run` uses Lambda when `AWS_LAMBDA_RUNTIME_API` exists (or `WX_RUNTIME=lambda`) and the HTTP server otherwise (or with `WX_RUNTIME=http`). The reference application (`reference/backend` in [`wernyx-starter`](https://github.com/wixet-com/wernyx-starter)) keeps those features and forwards them to the library. To verify a JWT directly inside Lambda, combine `runtime-lambda` with the verifier feature. A custom provider implements `AuthenticationProvider` and is built in `build_app`; see the authentication guide.
 
@@ -88,8 +89,9 @@ The repository's `justfile` groups them; `just release-check wx-api` runs them a
 
 | Recipe | What it checks |
 |---|---|
+| `just authorship` | The authorship policy on the branch's commits ([CONTRIBUTING.md](../../CONTRIBUTING.md)) |
 | `just check` | Formatting, clippy with and without features, tests |
-| `just features` | Clippy on every feature combination of `wx-api` ([cargo-hack](https://github.com/taiki-e/cargo-hack) `--feature-powerset`): features must be additive |
+| `just features` | Clippy on every feature combination of each library ([cargo-hack](https://github.com/taiki-e/cargo-hack) `--feature-powerset`): features must be additive |
 | `just msrv` | Tests with the `rust-version` toolchain |
 | `just docs wx-api` | Rustdoc without warnings and packaging |
 | `just semver wx-api` | Public API against the latest `wx-api-v*` tag ([cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks)): fails if the version is not bumped enough |
@@ -97,7 +99,7 @@ The repository's `justfile` groups them; `just release-check wx-api` runs them a
 | `just deny` | Dependency advisories (RustSec) and licenses against the allow list in `deny.toml` ([cargo-deny](https://github.com/EmbarkStudios/cargo-deny)) |
 | `just changelog wx-api` | The CHANGELOG has the dated section for the version in `Cargo.toml` |
 
-Continuous integration (`.github/workflows/ci.yml`) runs on every push and pull request `check`, `features`, `msrv`, `docs`, `test-postgres` (with a PostgreSQL 18 service instead of Docker), `authorship` and `deny` (advisories and licenses). `semver` and `changelog` run with `just release-check wx-api` before tagging.
+Continuous integration (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests: `check`, `features`, `msrv`, `docs`, `test-postgres` (with a PostgreSQL 18 service instead of Docker), `authorship` and `deny` (advisories and licenses). `semver` and `changelog` run with `just release-check wx-api` before tagging.
 
 cargo-semver-checks only sees the shape of the Rust API. Changes in behaviour, environment variables, HTTP or metrics are reviewed by hand against the table above. To release:
 
@@ -105,7 +107,7 @@ cargo-semver-checks only sees the shape of the Rust API. Changes in behaviour, e
 2. Run `just release-check wx-api`.
 3. Commit and tag with `git tag wx-api-vx.y.z`.
 
-Each application pins the version and updates it when it wants to, reading the CHANGELOG. Until the crates are published, it takes `wx-api` and `wx-resource` from this repository at **one** commit: the same `rev` for both (`wx-api = { git = "https://github.com/wixet-com/wernyx", rev = "<commit>" }`, and `wx-resource` with that same `rev`), or the same `tag` once a release is tagged. With two different commits, cargo builds two copies of `wx-api` and the types of one do not match the other's.
+Each application pins the version and updates it when it wants to, reading the CHANGELOG. Until the crates are published, it takes `wx-api` and `wx-resource` from this repository at **one** commit: the same `rev` for both (`wx-api = { git = "https://github.com/wixet-com/wernyx", rev = "<commit>" }`, and `wx-resource` with that same `rev`), or, once releases are tagged, one tag for both (for example `tag = "wx-api-v0.2.0"`). With two different commits, cargo builds two copies of `wx-api` and the types of one do not match the other's.
 
 ## Documentation distribution
 

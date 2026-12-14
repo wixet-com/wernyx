@@ -72,7 +72,7 @@ pub fn violated_constraint(error: &tokio_postgres::Error) -> Option<&str> {
 ///
 /// This is how to translate "has associated data" when the referencing tables belong to
 /// other modules: the parent module's adapter does not know their names or constraints (see
-/// «Between modules» in [`guides::application_structure`](crate::guides::application_structure)).
+/// "Between modules" in [`guides::application_structure`](crate::guides::application_structure)).
 /// Use it only on a `DELETE` (or key `UPDATE`) of the parent table, where that class of
 /// error has no other possible cause. For your own constraints, compare the name with
 /// [`violated_constraint`].

@@ -1,17 +1,25 @@
-# Wernyx
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)"
+            srcset="assets/icon-dark.svg">
+    <source media="(prefers-color-scheme: light)"
+            srcset="assets/icon-light.svg">
+    <img alt="Wernyx"
+         src="assets/icon-light.svg"
+         width="120">
+  </picture>
+</p>
 
-Wernyx is a stack for applications with Rust (Axum) backends and Angular frontends. This repository holds its Rust libraries, in one Cargo workspace. Its crates keep the short `wx` prefix:
+<h1 align="center">Wernyx</h1>
 
-| Crate | What it is | Guides |
-|---|---|---|
-| [`wx-api`](crates/wx-api/README.md) | The generic core: configuration and resources, authentication (JWT/JWKS, Better Auth, Cognito), validation, pagination, errors, an OAuth-protected MCP server, observability, and HTTP/Lambda execution | [`crates/wx-api/docs`](crates/wx-api/docs/index.md), `wx_api::guides` |
-| [`wx-resource`](crates/wx-resource/README.md) | Resource conventions on top of `wx-api`: one declaration for a REST operation and its MCP tool, CRUD of resources owned by the user, and their contract tests | [`crates/wx-resource/docs`](crates/wx-resource/docs/resources.md), `wx_resource::guides` |
+Wernyx is a stack for applications with Rust (Axum) backends and Angular frontends. This repository holds its Rust libraries, in one Cargo workspace:
 
-`wx-api-macros` and `wx-resource-macros` hold their procedural macros; use them through the libraries' re-exports.
+- [`wx-api`](crates/wx-api/README.md): the core: configuration, authentication, validation, pagination, errors, an OAuth-protected MCP server, observability and HTTP/Lambda execution.
+- [`wx-resource`](crates/wx-resource/README.md): optional conventions on top of it: one declaration for a REST operation and its MCP tool, and CRUD of resources owned by the user.
 
 ## Build an application
 
-Start from [`wernyx-starter`](https://github.com/wixet-com/wernyx-starter): the template (a minimal working application), the reference application with every pattern, and the instructions for building an application, written for an agent. The Angular libraries are in [`wernyx-angular`](https://github.com/wixet-com/wernyx-angular).
+Start from [`wernyx-starter`](https://github.com/wixet-com/wernyx-starter): the template (a minimal working application), the reference application with every pattern, and the instructions for building an application, written for people and coding agents. The Angular libraries are in [`wernyx-angular`](https://github.com/wixet-com/wernyx-angular).
 
 The crates are not on crates.io yet, and no release is tagged. Take both from this repository at **the same** commit:
 
@@ -21,13 +29,13 @@ wx-api = { git = "https://github.com/wixet-com/wernyx", rev = "<commit>", featur
 wx-resource = { git = "https://github.com/wixet-com/wernyx", rev = "<commit>" }
 ```
 
-Once a release is tagged (`wx-api-v<version>`), `tag` can take the place of `rev`, again the same for both.
+Once releases are tagged, both dependencies can use one tag instead of `rev` (for example `tag = "wx-api-v0.2.0"` on both lines): the `wx-resource` you get is the one in that commit.
 
 `wx-resource` depends on `wx-api` inside this workspace: from two different commits, cargo would build two copies of `wx-api` whose types do not match.
 
 ## Development
 
-You need Rust (MSRV 1.89), `just`, and Docker for the PostgreSQL tests. Run `just hooks` once after cloning (authorship policy, see [CONTRIBUTING.md](CONTRIBUTING.md)).
+You need Rust (MSRV 1.89), `just`, Docker for the PostgreSQL tests, and cargo-hack, cargo-semver-checks and cargo-deny for the release checks. Run `just hooks` once after cloning (authorship policy, see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ```sh
 just check                  # formatting, clippy and tests of every crate

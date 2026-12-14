@@ -27,7 +27,7 @@ mod telemetry;
 
 // Crates whose types appear in the public API. Using them from here guarantees the same version
 // that `wx_api` expects; bumping the major version of any of them is a breaking change in
-// `wx_api`. See `guides::application_structure`, «Public API dependencies».
+// `wx_api`. See `guides::application_structure`, "Public API dependencies".
 
 /// Carrier for the application's technical errors: [`application::ApplicationError::Internal`],
 /// [`auth::UserResolver::resolve`], the body of [`database::transaction`] and `build_app`.
@@ -138,7 +138,7 @@ pub use validator;
 /// }
 /// ```
 ///
-/// See [`guides::components`], «Input declared once».
+/// See [`guides::components`], "Input declared once".
 pub use wx_api_macros::dto;
 
 /// Derives the OpenAPI `security`, `params` and `request_body` of a handler from its
@@ -219,7 +219,7 @@ pub use wx_api_macros::dto;
 /// async fn list() {} // error: `security` is derived from the handler's signature
 /// ```
 ///
-/// See [`guides::components`], «Operation derived from the signature».
+/// See [`guides::components`], "Operation derived from the signature".
 pub use wx_api_macros::endpoint;
 
 /// A listing's keyset specification from its sortable fields: the sort enum, the position the
@@ -280,7 +280,7 @@ pub use wx_api_macros::endpoint;
 /// - The SQL of each `(sort, direction)` is still written by hand, with its index: the macro
 ///   closes the fields, the repository selects the query with an exhaustive `match`.
 ///
-/// See [`guides::pagination`], «Keyset specification».
+/// See [`guides::pagination`], "Keyset specification".
 pub use wx_api_macros::keyset;
 
 /// Lends each field of a router state to the handlers: `impl FromRef<State> for FieldType`
@@ -314,7 +314,7 @@ pub use wx_api_macros::keyset;
 ///   extracts); `#[from_ref(skip)]` leaves a field out.
 /// - `Clone` is derived separately: `Router::with_state` needs it.
 ///
-/// See [`guides::components`], «Authentication goes in the router state».
+/// See [`guides::components`], "Authentication goes in the router state".
 pub use wx_api_macros::FromRef;
 
 pub use components::{Components, Resources};

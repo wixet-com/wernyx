@@ -71,23 +71,23 @@ src/
     api.rs                        # Only if other modules use it
 ```
 
-A **process module** (see «Between modules») has no tables: it omits `domain/repository.rs` and `infrastructure/`, and its `UseCases` receive the public interfaces of the modules it coordinates instead of a repository.
+A **process module** (see "Between modules") has no tables: it omits `domain/repository.rs` and `infrastructure/`, and its `UseCases` receive the public interfaces of the modules it coordinates instead of a repository.
 
 The `mod.rs` files organize modules and exports; they do not introduce delegations. Do not create empty operations or pieces without need. If a file grows, split it within its layer by responsibility.
 
 ## Responsibilities and dependencies
 
-- `features/`: HTTP DTOs and handlers per operation. Deserialize, normalize and validate input; load identity when appropriate; call the use case and translate results. Use `ValidatedJson`/`ValidatedQuery`/`ValidatedPath` and `ApiError` at this boundary. The OpenAPI annotation lists the success and business responses; the core adds its own errors (see «Error responses added by the core» in [`guides::components`](crate::guides::components)). Input DTOs carry `#[wx_api::dto]`, so their rules are written once in `#[validate]` (see «Input declared once»). Handlers carry `#[wx_api::endpoint]`, which documents their `security` from `CurrentUser`/`OptionalUser` and their `params`/`request_body` from the `Validated*` extractors (see «Operation derived from the signature»).
+- `features/`: HTTP DTOs and handlers per operation. Deserialize, normalize and validate input; load identity when appropriate; call the use case and translate results. Use `ValidatedJson`/`ValidatedQuery`/`ValidatedPath` and `ApiError` at this boundary. The OpenAPI annotation lists the success and business responses; the core adds its own errors (see "Error responses added by the core" in [`guides::components`](crate::guides::components)). Input DTOs carry `#[wx_api::dto]`, so their rules are written once in `#[validate]` (see "Input declared once"). Handlers carry `#[wx_api::endpoint]`, which documents their `security` from `CurrentUser`/`OptionalUser` and their `params`/`request_body` from the `Validated*` extractors (see "Operation derived from the signature").
 - `application/`: `UseCases` methods that implement the operations directly and call the repository contract. Do not go back to `execute` functions next to the handlers. They receive normalized/validated input and trusted identity; they apply authorization, business rules and coordination. They do not use Axum, `CurrentUser` or HTTP errors/status codes.
 - `domain/`: models and repository/listing contracts, without PostgreSQL or generated types. Models may share output with `Serialize` and `ToSchema` when the public contract matches; review new fields as API changes. Separate responses when representation, security or evolution require it. Keep input DTOs separate.
 - `infrastructure/`: concrete persistence adapters and result mapping, with parameterized queries. Apply relations/ownership in SQL and guarantee integrity and atomicity; do not load other users' data to filter it in memory.
 - `router.rs`: the module's [`Endpoints`](crate::mcp::Endpoints), built from one state: it registers the handlers with [`routes!`](crate::routes) on an `OpenApiRouter`, adds the MCP tools of `features/` (`mcp` feature) and applies the state to both, so REST and MCP call the same use cases. The method and path are written once, in each handler's `#[utoipa::path]`: the router serves what the document describes, and there is no list of paths to keep in sync. Each tool lives in `features/` next to its input, receives the authenticated user and calls a `UseCases` method; see [`guides::mcp`](crate::guides::mcp). A module without tools returns `Endpoints::from_router(router)`, or its `OpenApiRouter` when the application has no MCP. Bootstrap merges the modules' endpoints and selects the concrete implementations; it contains no business rules.
-- `api.rs` (optional): the module's public interface for other modules. See «Between modules».
+- `api.rs` (optional): the module's public interface for other modules. See "Between modules".
 - `domain/`, `application/` and `infrastructure/` know nothing about HTTP or MCP.
 
 A valid use case does not imply an authorized operation. If a CLI invokes it tomorrow, that adapter must provide the same input and identity contract. State-dependent checks must use restricted SQL or transactions to avoid races.
 
-An operation that must be atomic is a single repository method: first a single SQL statement; if it does not fit, `database::transaction` inside the adapter. Atomicity ends at the module boundary: there are no transactions between modules (see «Between modules»). If the use case needed to decide between writes, agree on the design before implementing it. See [`guides::transactions`](crate::guides::transactions).
+An operation that must be atomic is a single repository method: first a single SQL statement; if it does not fit, `database::transaction` inside the adapter. Atomicity ends at the module boundary: there are no transactions between modules (see "Between modules"). If the use case needed to decide between writes, agree on the design before implementing it. See [`guides::transactions`](crate::guides::transactions).
 
 ## Nested resources
 
@@ -147,7 +147,7 @@ impl<U: Users, P: Products> UseCases<U, P> {
 There are no transactions between modules: each step is atomic within its module, but the whole is not. Design the process so that this is safe:
 
 - **Idempotent steps in a safe order.** If the process fails halfway, repeating it must complete it. When deleting an account, delete the products first and then the user: if it fails between the two, the user still exists and can retry the deletion.
-- **The database still protects integrity.** `ON DELETE RESTRICT` FKs prevent leaving orphans even if another request slips in between two steps; the module that owns the row translates it to a `Conflict` (see «Row referenced from another module» in [`guides::errors`](crate::guides::errors)) and the client can retry.
+- **The database still protects integrity.** `ON DELETE RESTRICT` FKs prevent leaving orphans even if another request slips in between two steps; the module that owns the row translates it to a `Conflict` (see "Row referenced from another module" in [`guides::errors`](crate::guides::errors)) and the client can retry.
 - **If the intermediate state is not acceptable,** the module design is what is wrong: either the data belongs to the same module, or the process needs compensations or events. Agree on it before implementing it.
 
 ### What not to do
@@ -160,7 +160,7 @@ There are no transactions between modules: each step is atomic within its module
 ## Procedure and testing
 
 1. Apply this layout; define contracts, access rules and operation limits first.
-2. Implement models/repository in domain, use case in application and adapter in infrastructure. Each adapter method has `#[tracing::instrument(name = "<module>.<method>", skip_all)]`; see «What to instrument in the application» in [`guides::traces`](crate::guides::traces).
+2. Implement models/repository in domain, use case in application and adapter in infrastructure. Each adapter method has `#[tracing::instrument(name = "<module>.<method>", skip_all)]`; see "What to instrument in the application" in [`guides::traces`](crate::guides::traces).
 3. Add DTO/handler, routes and OpenAPI and wire the modules from the factory. Reuse the core without adding entity or SQL imports of your own to it.
 4. Test use cases directly with fake repositories; HTTP for extractors, validation and responses; persistence against an isolated database. Do not build `Valid(...)` manually as a substitute for the HTTP extractor.
 5. Test foreign access, wrong relations, invalid input and concurrency when appropriate; for listings, filters, ties and cursors from another scope.

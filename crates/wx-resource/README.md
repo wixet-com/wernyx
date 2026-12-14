@@ -33,7 +33,7 @@ utoipa = "6.0.0"                                         # used by the generated
 
 ## Development
 
-It is developed in the repository's workspace together with `wx-api` (see the repository's `README.md` and `AGENTS.md`): `just check`, `just docs wx-resource`, `just msrv` and `just deny` validate it, and `just release-check wx-resource` before tagging `wx-resource-v<version>`. After a public change, also run the checks of `wernyx-starter`, whose template and reference application use it.
+It is developed in the repository's workspace together with `wx-api` (see the repository's `README.md` and `AGENTS.md`): `just check`, `just features`, `just docs wx-resource`, `just msrv` and `just deny` validate it, and `just release-check wx-resource` before tagging `wx-resource-v<version>`. After a public change, also run the checks of `wernyx-starter`, whose template and reference application use it.
 
 ## Versioning
 

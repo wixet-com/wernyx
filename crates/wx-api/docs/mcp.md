@@ -17,7 +17,7 @@ The `mcp` feature adds a [Model Context Protocol](https://modelcontextprotocol.i
 | A malicious website calls from the user's browser | `Origin` absent or included in `CORS_ALLOWED_ORIGINS`; otherwise, `403`. `Host` must be that of `MCP_RESOURCE_URL` (DNS rebinding) |
 | Malicious or huge input | Maximum body of 1 MiB, schema without additional properties, validation with `validator` before the tool |
 | Leaking details in errors | Same codes as the API (`not_found`, `validation_error`…), without received values or internal causes |
-| Unwanted writes | Write tools are a separate kind (`Tool::write`), annotated as destructive unless declared otherwise so clients ask before running them; they call the same use cases as REST, and irreversible bulk operations are not exposed (see «Write tools») |
+| Unwanted writes | Write tools are a separate kind (`Tool::write`), annotated as destructive unless declared otherwise so clients ask before running them; they call the same use cases as REST, and irreversible bulk operations are not exposed (see "Write tools") |
 
 The model can make mistakes or be manipulated by the content it reads (*prompt injection*). That is why security does not depend on what the model decides: each tool can only see what the token's user could already see in the API.
 
@@ -25,7 +25,7 @@ The model can make mistakes or be manipulated by the content it reads (*prompt i
 
 A tool is a complete, useful task for an agent, not an endpoint. Exposing the REST API as is is not a good idea: the agent needs few operations, with clear names and descriptions, that return what it needs to decide.
 
-- Few tools: typically «search/filter» and «get detail» per resource. One tool per endpoint overwhelms the model and makes it choose badly.
+- Few tools: typically "search/filter" and "get detail" per resource. One tool per endpoint overwhelms the model and makes it choose badly.
 - The description explains what it does, what it returns and when to use it. It is what the model reads.
 - Each tool calls a `UseCases` method, like a handler: same authorization and business rules. It never touches the repository.
 - The owner always comes from the user (`Arc<U>`), never from the input.

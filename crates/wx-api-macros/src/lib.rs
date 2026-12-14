@@ -1,8 +1,8 @@
 //! Procedural macros of wx-api.
 //!
 //! Applications use them through their re-exports in `wx_api` (`#[wx_api::dto]`,
-//! `#[wx_api::endpoint]`, `wx_api::keyset!`, `#[derive(wx_api::FromRef)]`), which carry the documentation. This crate has no stable API of its
-//! own.
+//! `#[wx_api::endpoint]`, `wx_api::keyset!`, `#[derive(wx_api::FromRef)]`), which carry the
+//! documentation. This crate has no stable API of its own.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;

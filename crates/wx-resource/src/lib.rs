@@ -5,7 +5,7 @@
 //! built. This crate adds conventions that remove the repetition of pure CRUD resources, using
 //! only `wx-api`'s public API; using it is optional, and hand-written handlers and tools keep
 //! working next to it. Why it is a separate crate: decision 0010 of `wx-api`
-//! (`docs/decisions/0010-resource-conventions-outside-the-core.md` in its repository).
+//! (`crates/wx-api/docs/decisions/0010-resource-conventions-outside-the-core.md`).
 //!
 //! - [`operation`]: an async function exposed as a REST handler and as an MCP tool.
 //! - [`crud`]: the use cases of a resource owned by the user, over one repository trait per

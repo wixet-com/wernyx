@@ -118,7 +118,7 @@ wx_api::run(wx_api::Components::new().database().tracing_layer(errors), build_ap
 # }
 ```
 
-- The layer implements `Layer<Registry>` from [`wx_api::tracing_subscriber`](crate::tracing_subscriber); the layer's crate must use the same version (see «Public API dependencies» in [`guides::application_structure`](crate::guides::application_structure)).
+- The layer implements `Layer<Registry>` from [`wx_api::tracing_subscriber`](crate::tracing_subscriber); the layer's crate must use the same version (see "Public API dependencies" in [`guides::application_structure`](crate::guides::application_structure)).
 - `RUST_LOG` filters for all layers; each one can add its own filter with `with_filter`. The core logs keep their format and fields.
 - Layers see the same spans and events as the logs, with the same rules: no headers, tokens, bodies or personal data.
 - Do not install another global subscriber (`set_global_default`, `.init()`): it would replace the core logs.
@@ -131,7 +131,7 @@ Each handler declares its method, path and responses in `#[utoipa::path]`, and [
 - Generic handlers are written with their parameters (`features::list::handler::<R>`), unlike `utoipa_axum::routes!`.
 - A nested resource writes its full path in the attribute (`/users/{id}/products`); `OpenApiRouter::nest` is not needed.
 - Each module's `router` returns an `OpenApiRouter` with its state applied; `build_app` combines them with `merge` and returns [`Application::from_router`](crate::Application::from_router) with [`service_info!()`](crate::service_info): the service's `Cargo.toml` name, version and description, announced as the OpenAPI `info` and the MCP `serverInfo`.
-- Each handler carries [`#[wx_api::endpoint]`](crate::endpoint) above its `#[utoipa::path]`, which derives the operation's `security`, `params`, `request_body` and `operationId` from the signature (see «Operation derived from the signature»); [`Application`](crate::Application) adds the `bearerAuth` scheme to the document when an operation requires it.
+- Each handler carries [`#[wx_api::endpoint]`](crate::endpoint) above its `#[utoipa::path]`, which derives the operation's `security`, `params`, `request_body` and `operationId` from the signature (see "Operation derived from the signature"); [`Application`](crate::Application) adds the `bearerAuth` scheme to the document when an operation requires it.
 
 ### Error responses added by the core
 
@@ -287,7 +287,7 @@ pub fn router(use_cases: UseCases, auth: AuthService<User>) -> OpenApiRouter {
 }
 ```
 
-[`#[derive(wx_api::FromRef)]`](crate::FromRef) writes `impl FromRef<State> for FieldType` for each field, also for generic states (`State<R>`), which Axum's own derive does not support; two fields of the same type are a compile error. Each extraction only copies pointers. The real reference is in `src/modules/users/router.rs` of the example application.
+[`#[derive(wx_api::FromRef)]`](crate::FromRef) writes `impl FromRef<State> for FieldType` for each field, also for generic states (`State<R>`), which Axum's own derive does not support; two fields of the same type are a compile error. Each extraction only copies pointers. The real reference is `reference/backend/src/modules/users/router.rs` in [`wernyx-starter`](https://github.com/wixet-com/wernyx-starter).
 
 In tests, [`auth::testing`](crate::auth::testing) (feature `test-util`) provides services without a real provider: `anonymous()`, `authenticated(user)` and `unlinked()`. [`assert_user_required(router)`](crate::auth::testing::assert_user_required) checks every route of a module at once: each operation that requires a user, read from the router's OpenAPI, answers `401` and `403`; assert the returned list so a new route is not left out. A handler without `CurrentUser` is public and nothing else marks it: [`anonymous_operations(openapi)`](crate::auth::testing::anonymous_operations) lists the operations that answer without credentials (public, or with `OptionalUser`); compare it with an explicit list in one test over the whole application, so an operation opened by mistake fails that test.
 

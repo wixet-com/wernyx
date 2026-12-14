@@ -2,7 +2,7 @@
 
 ## Contract
 
-The core implements forward continuation, without OFFSET or a total COUNT. `PageRequest<Sort>` declares the standard parameters once: `limit` (20 by default, 1–100), `after` (1–4096 bytes), the closed enum of `sort` fields (its `Default` variant) and `direction` (`asc`/`desc`, `desc` by default). `ListQuery<Sort, Filters>` adds the resource's filters to them in the query string and in OpenAPI. It reads a JSON object with the same rules, and with the `mcp` feature it implements `JsonSchema`, so an MCP listing tool takes the same `ListQuery` as its REST operation (see «Tool design» in [`guides::mcp`](crate::guides::mcp)). The application chooses filters, fields and default order; the examples in this codebase use `id desc`.
+The core implements forward continuation, without OFFSET or a total COUNT. `PageRequest<Sort>` declares the standard parameters once: `limit` (20 by default, 1–100), `after` (1–4096 bytes), the closed enum of `sort` fields (its `Default` variant) and `direction` (`asc`/`desc`, `desc` by default). `ListQuery<Sort, Filters>` adds the resource's filters to them in the query string and in OpenAPI. It reads a JSON object with the same rules, and with the `mcp` feature it implements `JsonSchema`, so an MCP listing tool takes the same `ListQuery` as its REST operation (see "Tool design" in [`guides::mcp`](crate::guides::mcp)). The application chooses filters, fields and default order; the examples in this codebase use `id desc`.
 
 The `CursorPage<T>` response contains `items`, `next_cursor` and `has_more`. Keep filters and order when sending `after`; changing `limit` is allowed. Query `limit + 1` rows and return at most `limit`; the cursor is built from the last returned row, not from the extra one. `next_cursor` is always present: `null` on the last page, exactly when `has_more` is `false`.
 
@@ -10,7 +10,7 @@ The order needs a unique and stable tie-breaker, usually the ID in the same dire
 
 ## Types and responsibilities
 
-- Each repository defines its filters struct and its keyset specification with `wx_api::keyset!` (see «Keyset specification»), with a unique `RESOURCE`. Do not expose new columns automatically nor accept free SQL names from the client.
+- Each repository defines its filters struct and its keyset specification with `wx_api::keyset!` (see "Keyset specification"), with a unique `RESOURCE`. Do not expose new columns automatically nor accept free SQL names from the client.
 - `PageQuery<Spec>` verifies the cursor and its context, computes `fetch_limit()`, trims results and signs the continuation with `into_page(rows, signer)`.
 - The use case builds the authorized filters and orchestrates the query. The repository runs parameterized SQL and applies its access restrictions on every page.
 - HTTP DTOs declare only the filters, with `#[wx_api::dto]`, and are used as `ListQuery<Sort, Filters>` (`NoFilters` when there are none). Do not redeclare `limit`, `after`, `sort` or `direction`, nor duplicate their checks in the use case or in `position_matches`, nor create per-entity cursor formats.

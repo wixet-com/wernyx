@@ -35,7 +35,7 @@ if printf '%s\n' "$body" | grep -Eiq 'generated (with|by|using) \[?('"$ai"')|�
 fi
 
 for ident in "$author" "$committer"; do
-    # `git var` appends the date («Name <email> 1700000000 +0100»).
+    # `git var` appends the date ("Name <email> 1700000000 +0100").
     ident=$(printf '%s\n' "$ident" | sed 's/ [0-9]* [-+][0-9]*$//')
     if printf '%s\n' "$ident" | grep -Eiq "$ai"; then
         fail "AI or bot identity as author or committer: $ident"

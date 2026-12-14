@@ -77,15 +77,14 @@ semver crate="wx-api" baseline="":
     [ -n "$baseline" ] || { echo "No {{crate}}-v* tag: tag the previous version or use 'just semver {{crate}} <commit>'"; exit 1; }
     cargo semver-checks -p {{crate}} --baseline-rev "$baseline"
 
-# pg-schema-diff and cornucopia are looked up in PATH or in PG_SCHEMA_DIFF / CORNUCOPIA.
 # Ignored tests against a disposable PostgreSQL 18 in Docker, removed when done.
 test-postgres port="55418":
     #!/usr/bin/env bash
     set -euo pipefail
     name="wx-api-pg18-$$"
-    docker run -d --rm --name "$name" -e POSTGRES_PASSWORD=postgres -p "{{port}}:5432" postgres:18 > /dev/null
+    docker run -d --rm --name "$name" -e POSTGRES_PASSWORD=postgres -p "127.0.0.1:{{port}}:5432" postgres:18 > /dev/null
     trap 'docker stop "$name" > /dev/null' EXIT
-    # The image starts a temporary server for initdb: wait for the second «ready».
+    # The image starts a temporary server for initdb: wait for the second "ready".
     for _ in $(seq 60); do
         ready=$(docker logs "$name" 2>&1 | grep -c 'ready to accept connections' || true)
         [ "$ready" -ge 2 ] && break

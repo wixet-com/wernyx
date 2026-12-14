@@ -102,7 +102,7 @@ impl<U: AuthenticatedUser> Tool<U> {
     ///
     /// It is annotated as destructive and not idempotent, the cautious values for a client that
     /// asks the user before running it; [`WriteTool::additive`] and [`WriteTool::idempotent`]
-    /// relax them when the operation deserves it. See «Write tools» in
+    /// relax them when the operation deserves it. See "Write tools" in
     /// [`guides::mcp`](crate::guides::mcp).
     pub fn write<S, I, O, F, Fut>(
         name: &'static str,

@@ -20,7 +20,7 @@ fn the_library_does_not_patch_the_environment() {
     assert!(
         violations.is_empty(),
         "configure with Components::database_with / cursors_with, never by changing the environment \
-         (guides::components, «Configuration from code»):\n{}",
+         (guides::components, 'Configuration from code'):\n{}",
         violations.join("\n")
     );
 }

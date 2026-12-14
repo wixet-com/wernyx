@@ -1,6 +1,6 @@
 # wx-api — Wernyx core
 
-Reusable infrastructure for Axum APIs: HTTP/Lambda startup with graceful shutdown, structured traces, OpenTelemetry metrics and traces, CORS, authentication with a hydrated local user, validation, common errors, PostgreSQL connection, health and signed pagination. The Cargo package is called `wx-api` and is imported as `wx_api`.
+Reusable infrastructure for Axum APIs: HTTP/Lambda startup with graceful shutdown, structured logs, OpenTelemetry metrics and traces, CORS, authentication with a hydrated local user, validation, common errors, PostgreSQL connection, health and signed pagination. The Cargo package is called `wx-api` and is imported as `wx_api`.
 
 ## Guides
 
@@ -22,7 +22,7 @@ Reusable infrastructure for Axum APIs: HTTP/Lambda startup with graceful shutdow
 
 [`Resources::auth_service`] builds the selected provider with the application's [`auth::UserResolver`]; the service travels in the state of the routers that use [`auth::CurrentUser`] or [`auth::OptionalUser`]. With the `mcp` feature, [`Resources::mcp`] builds an MCP server with the application's tools and [`Application::with_mcp`] serves it at `/mcp`; see [`guides::mcp`]. [`Application::into_router`] lets you test the composed router without opening a listener.
 
-The library does not include an application's own models, queries, schema management, business authorization or provisioning. Nor does it provide a universal CRUD.
+The library does not include an application's own models, queries, schema management, business authorization or provisioning. Nor does it provide a universal CRUD: the optional resource conventions are in `wx-resource`.
 
 ## Example and local documentation
 

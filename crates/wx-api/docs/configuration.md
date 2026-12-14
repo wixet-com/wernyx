@@ -27,7 +27,7 @@ The provider is selected with `AUTH_PROVIDER`. It must be present, valid and com
 | `WX_RUNTIME` unset and `AWS_LAMBDA_RUNTIME_API` present | Lambda; without `runtime-lambda` compiled, startup fails |
 | `WX_RUNTIME` unset and no `AWS_LAMBDA_RUNTIME_API` | HTTP server |
 
-Lambda sets `AWS_LAMBDA_RUNTIME_API` in every function, and so do emulators such as `cargo lambda watch`: in normal deployments there is nothing to configure. Any other value of `WX_RUNTIME` prevents startup, and choosing Lambda in a binary without that runtime never silently falls back to HTTP. Startup logs the selected runtime (`runtime` in the «Runtime selected» event).
+Lambda sets `AWS_LAMBDA_RUNTIME_API` in every function, and so do emulators such as `cargo lambda watch`: in normal deployments there is nothing to configure. Any other value of `WX_RUNTIME` prevents startup, and choosing Lambda in a binary without that runtime never silently falls back to HTTP. Startup logs the selected runtime (`runtime` in the "Runtime selected" event).
 
 `WX_RUNTIME=http` is for [Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter), which runs an HTTP server inside Lambda with `AWS_LAMBDA_RUNTIME_API` present.
 
@@ -61,7 +61,7 @@ A binary with `runtime-lambda` works in both places. Having both runtimes costs 
 | `CORS_ALLOWED_ORIGINS` | Allowed browser origins, comma-separated. If unset: no CORS headers. See [CORS](#cors) |
 | `OTEL_*` | Only with the `otel` feature; see [`guides::metrics`](crate::guides::metrics) and [`guides::traces`](crate::guides::traces) |
 
-The variables of an undeclared component are not read; see [`guides::components`](crate::guides::components). With `database_with(...)` or `cursors_with(...)` the configuration comes from code and the variables of that component are not read either; see «Configuration from code» in that guide.
+The variables of an undeclared component are not read; see [`guides::components`](crate::guides::components). With `database_with(...)` or `cursors_with(...)` the configuration comes from code and the variables of that component are not read either; see "Configuration from code" in that guide.
 
 The pool size multiplies connections: instances × `DATABASE_POOL_MAX_SIZE` must not exceed PostgreSQL's `max_connections` (100 by default), leaving room for administration and deployments. In Lambda, each concurrent execution environment is an instance; with high concurrency, use RDS Proxy or a pooler.
 
@@ -85,7 +85,7 @@ All routes registered by the application, and `/openapi.json`, go through these 
 
 Traces **never** log headers, query strings or bodies: they can contain credentials, cursors, filters with personal data or PII. Do not add them in custom layers. `x-request-id` can be sent by the client: it is for correlation, it does not prove origin or identity. The timeout covers until the handler returns the response, not the sending of streaming bodies.
 
-Internal errors (`ApiError::Internal`) are logged as `ERROR` with their cause chain, without PostgreSQL `DETAIL` or `HINT` (they contain row values), inside the request span, and with a backtrace if started with `RUST_LIB_BACKTRACE=1`. The client only receives the generic message. If the cause is that PostgreSQL is unavailable, it is logged as `WARN` and the response is `503 service_unavailable`. See «Technical errors» in [`guides::errors`](crate::guides::errors).
+Internal errors (`ApiError::Internal`) are logged as `ERROR` with their cause chain, without PostgreSQL `DETAIL` or `HINT` (they contain row values), inside the request span, and with a backtrace if started with `RUST_LIB_BACKTRACE=1`. The client only receives the generic message. If the cause is that PostgreSQL is unavailable, it is logged as `WARN` and the response is `503 service_unavailable`. See "Technical errors" in [`guides::errors`](crate::guides::errors).
 
 The core reserves these public routes; the application must not register them:
 
@@ -124,7 +124,7 @@ With the HTTP runtime, SIGTERM or Ctrl+C stop accepting new connections, wait fo
 | Variable | Contract |
 |---|---|
 | `AUTH_JWKS_CACHE_SECONDS` | 300 by default, range 5–3600 |
-| `AUTH_JWKS_MAX_STALE_SECONDS` | 3600 by default, range 0–86400. Time during which, once the cache has expired, the known keys are still used if the JWKS does not respond; `0` never uses them. See «Limits and cache» in [`guides::authentication`](crate::guides::authentication) |
+| `AUTH_JWKS_MAX_STALE_SECONDS` | 3600 by default, range 0–86400. Time during which, once the cache has expired, the known keys are still used if the JWKS does not respond; `0` never uses them. See "Limits and cache" in [`guides::authentication`](crate::guides::authentication) |
 | `AUTH_HTTP_TIMEOUT_SECONDS` | 5 by default, range 1–60 seconds |
 
 ### Better Auth
@@ -161,7 +161,7 @@ Requires `auth-jwt` and `AUTH_PROVIDER=jwt`.
 
 To check `client_id` instead of `aud` or to require other claims, build [`JwtProvider`](crate::auth::providers::jwt::JwtProvider) in `build_app`; see [`guides::authentication`](crate::guides::authentication).
 
-In Lambda, combine `runtime-lambda` with the provider feature (`auth-better-auth-jwt`, `auth-cognito` or `auth-jwt`): the API verifies the token there too, without a JWT authorizer in API Gateway (see «AWS HTTP API v2 and Lambda» in [`guides::authentication`](crate::guides::authentication)).
+In Lambda, combine `runtime-lambda` with the provider feature (`auth-better-auth-jwt`, `auth-cognito` or `auth-jwt`): the API verifies the token there too, without a JWT authorizer in API Gateway (see "AWS HTTP API v2 and Lambda" in [`guides::authentication`](crate::guides::authentication)).
 
 ## PostgreSQL and TLS
 
@@ -178,7 +178,7 @@ Mozilla's public roots and an explicit Rustls provider are used. There is no con
 
 ## Startup sequence
 
-`run(components, build_app)` selects the [runtime](#runtime), validates the configuration of the declared components (creates the pool without connecting) and the common HTTP configuration, and installs the metrics and trace providers if `otel` was compiled. Any configuration error stops startup before any application code runs with [`Error::Configuration`](crate::Error::Configuration), which names the variable without showing its value. Other startup failures have their own variant (PostgreSQL or token issuer unavailable, `build_app` error, runtime); see «Startup errors» in [`guides::errors`](crate::guides::errors). Then it hands `Resources` to the factory, which builds repositories, calls `resources.auth_service(resolver).await?` if it declared `.auth()` and returns `Application`. The direct verifier downloads a usable JWKS when its service is built. Finally, `run` warns (`WARN`) about each declared component that the factory did not ask for, checks PostgreSQL if `.database()` was declared and composes the router with the common layers, OpenAPI and `/health`.
+`run(components, build_app)` selects the [runtime](#runtime), validates the configuration of the declared components (creates the pool without connecting) and the common HTTP configuration, and installs the metrics and trace providers if `otel` was compiled. Any configuration error stops startup before any application code runs with [`Error::Configuration`](crate::Error::Configuration), which names the variable without showing its value. Other startup failures have their own variant (PostgreSQL or token issuer unavailable, `build_app` error, runtime); see "Startup errors" in [`guides::errors`](crate::guides::errors). Then it hands `Resources` to the factory, which builds repositories, calls `resources.auth_service(resolver).await?` if it declared `.auth()` and returns `Application`. The direct verifier downloads a usable JWKS when its service is built. Finally, `run` warns (`WARN`) about each declared component that the factory did not ask for, checks PostgreSQL if `.database()` was declared and composes the router with the common layers, OpenAPI and `/health`.
 
 `Application::into_router` applies the same layers with the default values (no CORS, metrics on the global provider) and includes `/health` (`/health/ready` without a database check), to test the real behaviour without a listener.
 

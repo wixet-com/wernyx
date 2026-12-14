@@ -21,7 +21,7 @@ Build with `--features otel` (the same feature as metrics; see [`guides::metrics
 | `OTEL_RESOURCE_ATTRIBUTES` | Resource attributes, shared with metrics |
 | `OTEL_SDK_DISABLED` | `true` disables metrics and traces without rebuilding |
 
-Traces are optional even when `otel` is compiled in: a deployment that only exported metrics stays the same. Starting with traces logs «OpenTelemetry traces enabled». Metrics and traces share the resource, including `service.instance.id`, so a backend can correlate both from the same process.
+Traces are optional even when `otel` is compiled in: a deployment that only exported metrics stays the same. Starting with traces logs "OpenTelemetry traces enabled". Metrics and traces share the resource, including `service.instance.id`, so a backend can correlate both from the same process.
 
 There is only an OTLP/HTTP exporter. For AWS X-Ray, use a collector (ADOT or `otel/opentelemetry-collector-contrib`) with its `awsxray` exporter; in Lambda, the ADOT layer includes a local one on `localhost:4318`.
 

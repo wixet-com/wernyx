@@ -172,13 +172,13 @@ Measured with a *release* build on a development machine; Lambda CPUs are slower
 | EMF export at the end of an invocation | Tens of µs (~50–60 µs measured with 5 documents; normally 1 is written) |
 | OTLP export to a local collector | ~1 ms |
 | Creating the OTLP exporter at startup (HTTP client and TLS) | ~5 ms, once per environment; not created with EMF |
-| *Stripped* binary of the Lambda example | 8.9 MB without `otel`, 14.0 MB with `otel`. Of the ~5 MB added, ~1 MB is the SDK with EMF and ~4 MB the OTLP client (HTTP, TLS, protobuf) |
+| *Stripped* binary of the reference application built for Lambda | 8.9 MB without `otel`, 14.0 MB with `otel`. Of the ~5 MB added, ~1 MB is the SDK with EMF and ~4 MB the OTLP client (HTTP, TLS, protobuf) |
 
 Recording and export do not block requests: recording only touches memory, and sending happens on a separate thread (or, in Lambda, after responding). The relevant cost is the per-invocation export in Lambda. With OTLP, also the collector layer.
 
 ## Testing locally
 
-Run the function with a Lambda emulator, for example `cargo lambda watch` (full recipe in the repository README):
+Run the function with a Lambda emulator, for example `cargo lambda watch` (full recipe in `reference/backend/docs/operations.md` of [`wernyx-starter`](https://github.com/wixet-com/wernyx-starter)):
 
 - **OTLP:** start a collector on `localhost:4318`, for example the `otel/opentelemetry-collector` image with its `debug` exporter. Each invocation should produce an export right after the response, without waiting for `OTEL_METRIC_EXPORT_INTERVAL`.
 - **EMF:** `OTEL_METRICS_EXPORTER=emf`, without a collector. After each response, JSON lines with `"_aws"` like the one in the previous example appear in the output.
@@ -188,8 +188,8 @@ Run the function with a Lambda emulator, for example `cargo lambda watch` (full 
 | Symptom | Probable cause |
 |---|---|
 | Startup fails with `OTEL_METRICS_EXPORTER` | A value other than `otlp` or `emf`. To disable export, use `OTEL_SDK_DISABLED=true` |
-| Startup fails with «namespace» | With `emf`, `OTEL_SERVICE_NAME` must be printable ASCII of up to 255 characters |
-| `WARN` «did not finish in time» in Lambda | The OTLP destination does not respond within 2 s: check the layer or the endpoint |
+| Startup fails with "namespace" | With `emf`, `OTEL_SERVICE_NAME` must be printable ASCII of up to 255 characters |
+| `WARN` "did not finish in time" in Lambda | The OTLP destination does not respond within 2 s: check the layer or the endpoint |
 | EMF lines are in the logs but there are no metrics | Outside Lambda the CloudWatch agent is missing. In Lambda, look for an exporter `WARN` about unsupported dimensions |
 | Jumps or resets in cumulative series | Several processes without their own `service.instance.id`. The core adds it; do not overwrite it with a fixed value in `OTEL_RESOURCE_ATTRIBUTES` |
 | CloudWatch bill higher than expected | Too many dimension combinations: review attributes with many possible values or a collector with `resource_to_telemetry_conversion` enabled |

@@ -6,11 +6,7 @@ Each breaking entry is marked **(breaking)** and says how to migrate.
 
 ## [Unreleased]
 
-Will be released as 0.1.0.
-
-### Changed
-
-- `wx-resource` moves into the Wernyx repository (`wixet-com/wernyx`, with `wx-api`), in one Cargo workspace (`crates/wx-resource`), with its history (`wx-api`'s decision 0019). An application takes both crates from git at the same `tag` or `rev`.
+Will be released as 0.1.0, the first version. It lives in the Wernyx workspace with `wx-api` (`wx-api`'s decision 0019): an application takes both crates from git at the same commit.
 
 ### Added
 
